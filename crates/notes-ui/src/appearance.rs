@@ -11,6 +11,7 @@ use notes_db::DbHandle;
 use notes_desktop::autostart;
 use notes_desktop::shortcuts::HotkeyStatus;
 
+use crate::backup_ui::build_backups_preferences_page;
 use crate::rich_codec::TAG_LINE_HEIGHT;
 
 /// Curated light/dark-adaptive note surface presets: (Name, Light Hex, Dark Hex).
@@ -298,10 +299,11 @@ pub fn build_appearance_popover(
 
 /// Presents the Global Preferences dialog (`AdwPreferencesDialog`).
 pub fn show_preferences_dialog(
-    parent: &impl IsA<gtk4::Widget>,
+    parent: &gtk4::Window,
     db: DbHandle,
     app_id: &str,
     hotkey_status: &Rc<RefCell<HotkeyStatus>>,
+    on_restored: Rc<dyn Fn()>,
 ) {
     let dialog = adw::PreferencesDialog::builder()
         .title("Preferences")
@@ -427,6 +429,9 @@ pub fn show_preferences_dialog(
 
     desktop_page.add(&tray_group);
     dialog.add(&desktop_page);
+
+    let backups_page = build_backups_preferences_page(parent, db, on_restored);
+    dialog.add(&backups_page);
 
     dialog.present(Some(parent));
 }

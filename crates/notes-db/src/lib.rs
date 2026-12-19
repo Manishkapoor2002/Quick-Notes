@@ -1,5 +1,7 @@
 pub mod actor;
 pub mod backup;
+#[cfg(feature = "encryption")]
+pub mod crypto;
 pub mod error;
 pub mod migrations;
 pub mod repo;

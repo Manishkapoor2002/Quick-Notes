@@ -1,4 +1,5 @@
 mod appearance;
+mod backup_ui;
 mod dialogs;
 mod formatting_bar;
 mod hub;
