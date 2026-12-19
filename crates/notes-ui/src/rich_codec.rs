@@ -1,0 +1,616 @@
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
+use gtk4::gdk;
+use gtk4::glib::translate::IntoGlib;
+use gtk4::pango;
+use gtk4::prelude::*;
+use notes_core::{Block, BlockType, Mark, RICH_DOC_VERSION, RichDoc, Span, char_len};
+
+pub const TAG_BOLD: &str = "bold";
+pub const TAG_ITALIC: &str = "italic";
+pub const TAG_UNDERLINE: &str = "underline";
+pub const TAG_STRIKETHROUGH: &str = "strikethrough";
+pub const TAG_CODE: &str = "code";
+pub const TAG_H1: &str = "heading-1";
+pub const TAG_H2: &str = "heading-2";
+pub const TAG_H3: &str = "heading-3";
+pub const TAG_CODE_BLOCK: &str = "code-block";
+pub const TAG_CHECKED_DIM: &str = "checked-dim";
+pub const TAG_LINE_HEIGHT: &str = "note-line-height";
+
+/// Creates a shared `GtkTextTagTable` pre-populated with all named rich-text tags.
+pub fn create_tag_table() -> gtk4::TextTagTable {
+    let table = gtk4::TextTagTable::new();
+
+    let bold = gtk4::TextTag::builder()
+        .name(TAG_BOLD)
+        .weight(pango::Weight::Bold.into_glib())
+        .build();
+    let italic = gtk4::TextTag::builder()
+        .name(TAG_ITALIC)
+        .style(pango::Style::Italic)
+        .build();
+    let underline = gtk4::TextTag::builder()
+        .name(TAG_UNDERLINE)
+        .underline(pango::Underline::Single)
+        .build();
+    let strike = gtk4::TextTag::builder()
+        .name(TAG_STRIKETHROUGH)
+        .strikethrough(true)
+        .build();
+    let code = gtk4::TextTag::builder()
+        .name(TAG_CODE)
+        .family("monospace")
+        .build();
+
+    let h1 = gtk4::TextTag::builder()
+        .name(TAG_H1)
+        .scale(1.6)
+        .weight(pango::Weight::Bold.into_glib())
+        .build();
+    let h2 = gtk4::TextTag::builder()
+        .name(TAG_H2)
+        .scale(1.35)
+        .weight(pango::Weight::Bold.into_glib())
+        .build();
+    let h3 = gtk4::TextTag::builder()
+        .name(TAG_H3)
+        .scale(1.15)
+        .weight(pango::Weight::Semibold.into_glib())
+        .build();
+    let code_block = gtk4::TextTag::builder()
+        .name(TAG_CODE_BLOCK)
+        .family("monospace")
+        .left_margin(12)
+        .right_margin(12)
+        .build();
+
+    let checked_dim = gtk4::TextTag::builder()
+        .name(TAG_CHECKED_DIM)
+        .strikethrough(true)
+        .foreground("#888888")
+        .build();
+
+    let line_height = gtk4::TextTag::builder().name(TAG_LINE_HEIGHT).build();
+
+    for tag in [
+        &bold,
+        &italic,
+        &underline,
+        &strike,
+        &code,
+        &h1,
+        &h2,
+        &h3,
+        &code_block,
+        &checked_dim,
+        &line_height,
+    ] {
+        table.add(tag);
+    }
+
+    for level in 1..=4u8 {
+        let name = format!("indent-{level}");
+        let indent_tag = gtk4::TextTag::builder()
+            .name(&name)
+            .left_margin(i32::from(level) * 24)
+            .build();
+        table.add(&indent_tag);
+    }
+
+    table
+}
+
+/// Gets or creates a named `fg:#RRGGBB` or `bg:#RRGGBB` tag in `table`.
+pub fn get_or_create_color_tag(
+    table: &gtk4::TextTagTable,
+    is_foreground: bool,
+    hex: &str,
+) -> Option<gtk4::TextTag> {
+    let prefix = if is_foreground { "fg:" } else { "bg:" };
+    let name = format!("{prefix}{hex}");
+    if let Some(existing) = table.lookup(&name) {
+        return Some(existing);
+    }
+    let rgba = gdk::RGBA::parse(hex).ok()?;
+    let tag = if is_foreground {
+        gtk4::TextTag::builder()
+            .name(&name)
+            .foreground_rgba(&rgba)
+            .build()
+    } else {
+        gtk4::TextTag::builder()
+            .name(&name)
+            .background_rgba(&rgba)
+            .build()
+    };
+    table.add(&tag);
+    Some(tag)
+}
+
+/// Loads `doc` into `text_view`'s buffer as an irreversible undo action,
+/// attaching interactive `GtkCheckButton` widgets for `Checklist` blocks.
+pub fn load_rich_doc(
+    text_view: &gtk4::TextView,
+    doc: &RichDoc,
+    on_checklist_toggled: Rc<dyn Fn()>,
+) {
+    let buf = text_view.buffer();
+    let table = buf.tag_table();
+
+    buf.begin_irreversible_action();
+    buf.set_text("");
+
+    let blocks = if doc.blocks.is_empty() {
+        vec![Block::paragraph("")]
+    } else {
+        doc.blocks.clone()
+    };
+
+    for (idx, block) in blocks.iter().enumerate() {
+        if idx > 0 {
+            let mut end = buf.end_iter();
+            buf.insert(&mut end, "\n");
+        }
+
+        let line_start_offset = buf.end_iter().offset();
+        let mut prefix_chars = 0i32;
+
+        match block.block_type {
+            BlockType::Checklist => {
+                let checked = block.checked.unwrap_or(false);
+                let mut iter = buf.end_iter();
+                let anchor = buf.create_child_anchor(&mut iter);
+                let check = gtk4::CheckButton::builder()
+                    .active(checked)
+                    .valign(gtk4::Align::Center)
+                    .margin_end(6)
+                    .build();
+                text_view.add_child_at_anchor(&check, &anchor);
+                prefix_chars = 1; // \u{FFFC}
+
+                let buf_clone = buf.clone();
+                let cb = on_checklist_toggled.clone();
+                check.connect_toggled(move |btn| {
+                    if let Some((ls, le)) = find_anchor_line_bounds(&buf_clone, &anchor) {
+                        if btn.is_active() {
+                            buf_clone.apply_tag_by_name(TAG_CHECKED_DIM, &ls, &le);
+                        } else {
+                            buf_clone.remove_tag_by_name(TAG_CHECKED_DIM, &ls, &le);
+                        }
+                    }
+                    cb();
+                });
+            }
+            BlockType::Bullet => {
+                let mut iter = buf.end_iter();
+                buf.insert(&mut iter, "• ");
+                prefix_chars = 2;
+            }
+            BlockType::Ordered => {
+                let mut iter = buf.end_iter();
+                let prefix = format!("{}. ", idx + 1);
+                prefix_chars = char_len(&prefix) as i32;
+                buf.insert(&mut iter, &prefix);
+            }
+            _ => {}
+        }
+
+        let mut iter = buf.end_iter();
+        buf.insert(&mut iter, &block.text);
+
+        let text_start_iter = buf.iter_at_offset(line_start_offset + prefix_chars);
+        let line_end_iter = buf.end_iter();
+
+        // Block-level tags
+        match block.block_type {
+            BlockType::Heading => {
+                let tag_name = match block.level.unwrap_or(1) {
+                    1 => TAG_H1,
+                    2 => TAG_H2,
+                    _ => TAG_H3,
+                };
+                buf.apply_tag_by_name(tag_name, &text_start_iter, &line_end_iter);
+            }
+            BlockType::Code => {
+                buf.apply_tag_by_name(TAG_CODE_BLOCK, &text_start_iter, &line_end_iter);
+            }
+            BlockType::Checklist if block.checked.unwrap_or(false) => {
+                buf.apply_tag_by_name(TAG_CHECKED_DIM, &text_start_iter, &line_end_iter);
+            }
+            _ => {}
+        }
+
+        if block.indent > 0 {
+            let clamped = block.indent.min(4);
+            buf.apply_tag_by_name(
+                &format!("indent-{clamped}"),
+                &text_start_iter,
+                &line_end_iter,
+            );
+        }
+
+        // Inline spans (char offsets relative to block.text)
+        let block_char_len = char_len(&block.text);
+        for span in &block.spans {
+            if span.start >= span.end || span.end > block_char_len {
+                continue;
+            }
+            let s_iter = buf.iter_at_offset(line_start_offset + prefix_chars + span.start as i32);
+            let e_iter = buf.iter_at_offset(line_start_offset + prefix_chars + span.end as i32);
+            for mark in &span.marks {
+                let name = match mark {
+                    Mark::Bold => TAG_BOLD,
+                    Mark::Italic => TAG_ITALIC,
+                    Mark::Underline => TAG_UNDERLINE,
+                    Mark::Strikethrough => TAG_STRIKETHROUGH,
+                    Mark::Code => TAG_CODE,
+                };
+                buf.apply_tag_by_name(name, &s_iter, &e_iter);
+            }
+            if let Some(fg) = &span.fg {
+                if let Some(tag) = get_or_create_color_tag(&table, true, fg) {
+                    buf.apply_tag(&tag, &s_iter, &e_iter);
+                }
+            }
+            if let Some(bg) = &span.bg {
+                if let Some(tag) = get_or_create_color_tag(&table, false, bg) {
+                    buf.apply_tag(&tag, &s_iter, &e_iter);
+                }
+            }
+        }
+    }
+
+    buf.end_irreversible_action();
+}
+
+/// Serializes `buf` back into a validated `RichDoc` AST using Unicode character offsets.
+pub fn extract_rich_doc(buf: &gtk4::TextBuffer) -> RichDoc {
+    let line_count = buf.line_count();
+    let mut blocks = Vec::with_capacity(line_count as usize);
+
+    for line_idx in 0..line_count {
+        let Some(line_start) = buf.iter_at_line(line_idx) else {
+            continue;
+        };
+        let mut line_end = line_start;
+        if !line_end.ends_line() {
+            line_end.forward_to_line_end();
+        }
+
+        // Detect block type from anchor or line prefix
+        let mut block_type = BlockType::Paragraph;
+        let mut checked = None;
+        let mut prefix_chars = 0i32;
+
+        if let Some(anchor) = line_start.child_anchor() {
+            block_type = BlockType::Checklist;
+            let is_checked = anchor
+                .widgets()
+                .first()
+                .and_then(|w| w.downcast_ref::<gtk4::CheckButton>())
+                .map(|c| c.is_active())
+                .unwrap_or(false);
+            checked = Some(is_checked);
+            prefix_chars = 1;
+        } else {
+            let raw_line = buf.text(&line_start, &line_end, false).to_string();
+            if raw_line.starts_with("• ") {
+                block_type = BlockType::Bullet;
+                prefix_chars = 2;
+            } else if let Some(dot_pos) = raw_line.find(". ") {
+                if dot_pos > 0 && raw_line[..dot_pos].chars().all(|c| c.is_ascii_digit()) {
+                    block_type = BlockType::Ordered;
+                    prefix_chars = (dot_pos + 2) as i32;
+                }
+            }
+        }
+
+        let mut text_start = line_start;
+        text_start.forward_chars(prefix_chars);
+        let text = buf.text(&text_start, &line_end, false).to_string();
+        let text_chars = char_len(&text);
+
+        // Check block-level tags at text_start
+        let mut level = None;
+        let mut indent = 0u8;
+        for tag in text_start.tags() {
+            if let Some(name) = tag.name() {
+                match name.as_str() {
+                    TAG_H1 => {
+                        block_type = BlockType::Heading;
+                        level = Some(1);
+                    }
+                    TAG_H2 => {
+                        block_type = BlockType::Heading;
+                        level = Some(2);
+                    }
+                    TAG_H3 => {
+                        block_type = BlockType::Heading;
+                        level = Some(3);
+                    }
+                    TAG_CODE_BLOCK if block_type == BlockType::Paragraph => {
+                        block_type = BlockType::Code;
+                    }
+                    "indent-1" => indent = indent.max(1),
+                    "indent-2" => indent = indent.max(2),
+                    "indent-3" => indent = indent.max(3),
+                    "indent-4" => indent = indent.max(4),
+                    _ => {}
+                }
+            }
+        }
+
+        let spans = extract_line_spans(&text_start, &line_end, text_chars);
+
+        blocks.push(Block {
+            block_type,
+            level,
+            checked,
+            indent,
+            text,
+            spans,
+        });
+    }
+
+    if blocks.is_empty() {
+        RichDoc::empty()
+    } else {
+        RichDoc {
+            version: RICH_DOC_VERSION,
+            blocks,
+        }
+    }
+}
+
+fn extract_line_spans(
+    text_start: &gtk4::TextIter,
+    line_end: &gtk4::TextIter,
+    text_chars: usize,
+) -> Vec<Span> {
+    if text_chars == 0 {
+        return Vec::new();
+    }
+
+    let base_offset = text_start.offset();
+    let mut boundaries = BTreeSet::new();
+    boundaries.insert(0usize);
+    boundaries.insert(text_chars);
+
+    let mut iter = *text_start;
+    while iter.offset() < line_end.offset() {
+        let rel = (iter.offset() - base_offset) as usize;
+        if rel <= text_chars {
+            boundaries.insert(rel);
+        }
+        if !iter.forward_to_tag_toggle(None::<&gtk4::TextTag>) || iter.offset() >= line_end.offset() {
+            break;
+        }
+    }
+
+    let pts: Vec<usize> = boundaries.into_iter().collect();
+    let mut spans = Vec::new();
+
+    for win in pts.windows(2) {
+        let start = win[0];
+        let end = win[1];
+        if start >= end {
+            continue;
+        }
+        let mut probe = *text_start;
+        probe.forward_chars(start as i32);
+
+        let mut marks = Vec::new();
+        let mut fg = None;
+        let mut bg = None;
+
+        for tag in probe.tags() {
+            let Some(name) = tag.name() else { continue };
+            match name.as_str() {
+                TAG_BOLD => marks.push(Mark::Bold),
+                TAG_ITALIC => marks.push(Mark::Italic),
+                TAG_UNDERLINE => marks.push(Mark::Underline),
+                TAG_STRIKETHROUGH => marks.push(Mark::Strikethrough),
+                TAG_CODE => marks.push(Mark::Code),
+                s if s.starts_with("fg:") => fg = Some(s[3..].to_string()),
+                s if s.starts_with("bg:") => bg = Some(s[3..].to_string()),
+                _ => {}
+            }
+        }
+
+        if !marks.is_empty() || fg.is_some() || bg.is_some() {
+            spans.push(Span {
+                start,
+                end,
+                marks,
+                fg,
+                bg,
+            });
+        }
+    }
+
+    spans
+}
+
+fn find_anchor_line_bounds(
+    buf: &gtk4::TextBuffer,
+    anchor: &gtk4::TextChildAnchor,
+) -> Option<(gtk4::TextIter, gtk4::TextIter)> {
+    let mut iter = buf.iter_at_child_anchor(anchor);
+    iter.set_line_offset(0);
+    iter.forward_chars(1);
+    let mut end = iter;
+    if !end.ends_line() {
+        end.forward_to_line_end();
+    }
+    Some((iter, end))
+}
+
+/// Toggles an inline tag (`bold`, `italic`, `underline`, `strikethrough`, `code`) on the selection.
+pub fn toggle_inline_tag(buf: &gtk4::TextBuffer, tag_name: &str) {
+    let Some((start, end)) = buf.selection_bounds() else {
+        return;
+    };
+    let Some(tag) = buf.tag_table().lookup(tag_name) else {
+        return;
+    };
+    if start.has_tag(&tag) {
+        buf.remove_tag(&tag, &start, &end);
+    } else {
+        buf.apply_tag(&tag, &start, &end);
+    }
+}
+
+/// Applies or clears a heading tag (`1`, `2`, `3`, or `0` for paragraph) on the current line.
+pub fn set_current_line_heading(buf: &gtk4::TextBuffer, level: u8) {
+    let (mut start, mut end) = current_line_bounds(buf);
+    for name in [TAG_H1, TAG_H2, TAG_H3] {
+        buf.remove_tag_by_name(name, &start, &end);
+    }
+    match level {
+        1 => buf.apply_tag_by_name(TAG_H1, &start, &end),
+        2 => buf.apply_tag_by_name(TAG_H2, &start, &end),
+        3 => buf.apply_tag_by_name(TAG_H3, &start, &end),
+        _ => {}
+    }
+    let _ = (&mut start, &mut end);
+}
+
+/// Inserts an interactive checklist item on the current line (or toggles it off).
+pub fn insert_checklist_at_cursor(
+    text_view: &gtk4::TextView,
+    on_toggled: Rc<dyn Fn()>,
+) {
+    let buf = text_view.buffer();
+    let (mut line_start, _) = current_line_bounds(&buf);
+    if line_start.child_anchor().is_some() {
+        return;
+    }
+    let anchor = buf.create_child_anchor(&mut line_start);
+    let check = gtk4::CheckButton::builder()
+        .active(false)
+        .valign(gtk4::Align::Center)
+        .margin_end(6)
+        .build();
+    text_view.add_child_at_anchor(&check, &anchor);
+
+    let buf_clone = buf.clone();
+    check.connect_toggled(move |btn| {
+        if let Some((ls, le)) = find_anchor_line_bounds(&buf_clone, &anchor) {
+            if btn.is_active() {
+                buf_clone.apply_tag_by_name(TAG_CHECKED_DIM, &ls, &le);
+            } else {
+                buf_clone.remove_tag_by_name(TAG_CHECKED_DIM, &ls, &le);
+            }
+        }
+        on_toggled();
+    });
+}
+
+/// Toggles a `"• "` bullet or `"1. "` numbered prefix on the current line.
+pub fn toggle_list_prefix(buf: &gtk4::TextBuffer, ordered: bool) {
+    let (mut start, end) = current_line_bounds(buf);
+    let text = buf.text(&start, &end, false).to_string();
+    if text.starts_with("• ") {
+        let mut prefix_end = start;
+        prefix_end.forward_chars(2);
+        buf.delete(&mut start, &mut prefix_end);
+        return;
+    }
+    let prefix = if ordered { "1. " } else { "• " };
+    buf.insert(&mut start, prefix);
+}
+
+/// Adjusts paragraph indentation (`indent-1`..`indent-4`) on the current line.
+pub fn adjust_indent(buf: &gtk4::TextBuffer, delta: i8) {
+    let (start, end) = current_line_bounds(buf);
+    let mut current = 0u8;
+    for lvl in 1..=4u8 {
+        if let Some(tag) = buf.tag_table().lookup(&format!("indent-{lvl}")) {
+            if start.has_tag(&tag) {
+                current = lvl;
+            }
+        }
+        buf.remove_tag_by_name(&format!("indent-{lvl}"), &start, &end);
+    }
+    let next = (current as i8 + delta).clamp(0, 4) as u8;
+    if next > 0 {
+        buf.apply_tag_by_name(&format!("indent-{next}"), &start, &end);
+    }
+}
+
+/// Clears all inline formatting tags on the current selection.
+pub fn clear_selection_formatting(buf: &gtk4::TextBuffer) {
+    let Some((start, end)) = buf.selection_bounds() else {
+        return;
+    };
+    buf.remove_all_tags(&start, &end);
+}
+
+fn current_line_bounds(buf: &gtk4::TextBuffer) -> (gtk4::TextIter, gtk4::TextIter) {
+    let mark = buf.get_insert();
+    let mut start = buf.iter_at_mark(&mark);
+    start.set_line_offset(0);
+    let mut end = start;
+    if !end.ends_line() {
+        end.forward_to_line_end();
+    }
+    (start, end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rich_codec_roundtrip_when_display_available() {
+        // Skip gracefully if no Wayland/X11 display is attached in CI/headless shell
+        if gtk4::init().is_err() {
+            return;
+        }
+        let table = create_tag_table();
+        let buf = gtk4::TextBuffer::new(Some(&table));
+        let tv = gtk4::TextView::with_buffer(&buf);
+
+        let doc = RichDoc {
+            version: RICH_DOC_VERSION,
+            blocks: vec![
+                Block {
+                    block_type: BlockType::Heading,
+                    level: Some(1),
+                    checked: None,
+                    indent: 0,
+                    text: "Heading 🚀".into(),
+                    spans: vec![],
+                },
+                Block {
+                    block_type: BlockType::Paragraph,
+                    level: None,
+                    checked: None,
+                    indent: 1,
+                    text: "Hi 👨‍👩‍👧‍👦 नमस्ते 世界!".into(),
+                    spans: vec![Span {
+                        start: 11,
+                        end: 17,
+                        marks: vec![Mark::Bold, Mark::Italic],
+                        fg: None,
+                        bg: Some("#FEF08A".into()),
+                    }],
+                },
+            ],
+        };
+
+        load_rich_doc(&tv, &doc, Rc::new(|| {}));
+        let extracted = extract_rich_doc(&tv.buffer());
+        assert_eq!(extracted.blocks.len(), 2);
+        assert_eq!(extracted.blocks[0].block_type, BlockType::Heading);
+        assert_eq!(extracted.blocks[0].level, Some(1));
+        assert_eq!(extracted.blocks[1].text, "Hi 👨‍👩‍👧‍👦 नमस्ते 世界!");
+        assert_eq!(extracted.blocks[1].indent, 1);
+        assert_eq!(extracted.blocks[1].spans[0].start, 11);
+        assert_eq!(extracted.blocks[1].spans[0].end, 17);
+        assert!(extracted.blocks[1].spans[0].marks.contains(&Mark::Bold));
+        assert!(extracted.blocks[1].spans[0].marks.contains(&Mark::Italic));
+    }
+}

@@ -8,10 +8,13 @@ use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
-use notes_core::{AppTheme, BackupPolicy, NewNote, Note, NoteFilter, RichDoc};
+use notes_core::{AppTheme, BackupPolicy, NewNote, Note, NoteFilter, NoteStyle, RichDoc};
 use notes_db::DbHandle;
 
+use crate::appearance::{apply_note_style, build_appearance_popover, show_preferences_dialog};
 use crate::dialogs::{show_add_tag_dialog, show_empty_trash_dialog, show_new_folder_dialog};
+use crate::formatting_bar::{attach_editor_shortcuts, build_formatting_bar};
+use crate::rich_codec::{create_tag_table, extract_rich_doc, load_rich_doc};
 
 struct NoteRowItem {
     id: i64,
@@ -26,6 +29,7 @@ struct HubState {
     db: DbHandle,
     filter: NoteFilter,
     selected_note_id: Option<i64>,
+    selected_note_style: NoteStyle,
     is_loading_note: bool,
     dirty_note: Option<(i64, String, RichDoc)>,
     debounce_source: Option<glib::SourceId>,
@@ -39,10 +43,12 @@ struct HubWidgets {
     tags_list: gtk4::ListBox,
     new_folder_btn: gtk4::Button,
     new_note_btn: gtk4::Button,
+    prefs_btn: gtk4::Button,
     search_entry: gtk4::SearchEntry,
     notes_list: gtk4::ListBox,
     empty_trash_btn: gtk4::Button,
     editor_stack: gtk4::Stack,
+    editor_vbox: gtk4::Box,
     title_entry: gtk4::Entry,
     text_view: gtk4::TextView,
     pin_btn: gtk4::ToggleButton,
@@ -141,6 +147,10 @@ pub fn build_main_hub(app: &adw::Application, db: DbHandle) -> adw::ApplicationW
         .icon_name("weather-clear-night-symbolic")
         .tooltip_text("Cycle Theme (System / Light / Dark)")
         .build();
+    let prefs_btn = gtk4::Button::builder()
+        .icon_name("emblem-system-symbolic")
+        .tooltip_text("Preferences")
+        .build();
     let empty_trash_btn = gtk4::Button::builder()
         .label("Empty")
         .tooltip_text("Empty Trash")
@@ -148,6 +158,7 @@ pub fn build_main_hub(app: &adw::Application, db: DbHandle) -> adw::ApplicationW
         .visible(false)
         .build();
     list_header.pack_start(&new_note_btn);
+    list_header.pack_end(&prefs_btn);
     list_header.pack_end(&theme_btn);
     list_header.pack_end(&empty_trash_btn);
 
@@ -188,6 +199,10 @@ pub fn build_main_hub(app: &adw::Application, db: DbHandle) -> adw::ApplicationW
         .icon_name("tag-new-symbolic")
         .tooltip_text("Add Tag")
         .build();
+    let appearance_btn = gtk4::MenuButton::builder()
+        .icon_name("color-select-symbolic")
+        .tooltip_text("Note Appearance (Color, Font, Spacing)")
+        .build();
     let trash_btn = gtk4::Button::builder()
         .icon_name("user-trash-symbolic")
         .tooltip_text("Move to Trash")
@@ -206,6 +221,7 @@ pub fn build_main_hub(app: &adw::Application, db: DbHandle) -> adw::ApplicationW
 
     editor_header.pack_start(&pin_btn);
     editor_header.pack_start(&add_tag_btn);
+    editor_header.pack_start(&appearance_btn);
     editor_header.pack_end(&trash_btn);
     editor_header.pack_end(&delete_perm_btn);
     editor_header.pack_end(&restore_btn);
@@ -226,13 +242,16 @@ pub fn build_main_hub(app: &adw::Application, db: DbHandle) -> adw::ApplicationW
         .margin_bottom(6)
         .build();
 
+    let tag_table = create_tag_table();
+    let buffer = gtk4::TextBuffer::new(Some(&tag_table));
+    buffer.set_enable_undo(true);
     let text_view = gtk4::TextView::builder()
+        .buffer(&buffer)
         .wrap_mode(gtk4::WrapMode::WordChar)
         .vexpand(true)
         .hexpand(true)
         .css_classes(["note-editor-view"])
         .build();
-    text_view.buffer().set_enable_undo(true);
 
     let editor_scroll = gtk4::ScrolledWindow::builder()
         .vexpand(true)
@@ -288,6 +307,7 @@ pub fn build_main_hub(app: &adw::Application, db: DbHandle) -> adw::ApplicationW
         db,
         filter: NoteFilter::All,
         selected_note_id: None,
+        selected_note_style: NoteStyle::default(),
         is_loading_note: false,
         dirty_note: None,
         debounce_source: None,
@@ -300,12 +320,14 @@ pub fn build_main_hub(app: &adw::Application, db: DbHandle) -> adw::ApplicationW
         tags_list,
         new_folder_btn,
         new_note_btn,
+        prefs_btn,
         search_entry,
         notes_list,
         empty_trash_btn,
         editor_stack,
+        editor_vbox: editor_vbox.clone(),
         title_entry,
-        text_view,
+        text_view: text_view.clone(),
         pin_btn,
         trash_btn,
         restore_btn,
@@ -314,6 +336,43 @@ pub fn build_main_hub(app: &adw::Application, db: DbHandle) -> adw::ApplicationW
         tags_wrap,
         theme_btn,
     };
+
+    // Formatting toolbar & editor shortcuts
+    let on_checklist_toggled: Rc<dyn Fn()> = {
+        let s = state.clone();
+        let wc = widgets.clone();
+        Rc::new(move || {
+            schedule_debounced_save(&s, &wc);
+        })
+    };
+    let fmt_bar = build_formatting_bar(&text_view, on_checklist_toggled.clone());
+    editor_vbox.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+    editor_vbox.append(&fmt_bar);
+    attach_editor_shortcuts(&text_view, on_checklist_toggled);
+
+    // Note Appearance Popover
+    {
+        let s_get = state.clone();
+        let s_set = state.clone();
+        let wc = widgets.clone();
+        let popover = build_appearance_popover(
+            &window,
+            Rc::new(move || s_get.borrow().selected_note_style.clone()),
+            Rc::new(move |new_style| {
+                let (db, note_id) = {
+                    let mut st = s_set.borrow_mut();
+                    st.selected_note_style = new_style.clone();
+                    (st.db.clone(), st.selected_note_id)
+                };
+                if let Some(id) = note_id {
+                    apply_note_style(id, &new_style, &wc.editor_vbox, &wc.text_view);
+                    let _ = db.update_note_style(id, new_style);
+                    refresh_notes_list(&s_set, &wc);
+                }
+            }),
+        );
+        appearance_btn.set_popover(Some(&popover));
+    }
 
     wire_signals(&state, &widgets);
     refresh_folders(&state, &widgets);
@@ -556,7 +615,7 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         });
     }
 
-    // Theme cycler
+    // Theme cycler & Preferences
     {
         let state = state.clone();
         w.theme_btn.connect_clicked(move |_| {
@@ -571,6 +630,14 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
             mgr.set_color_scheme(next_scheme);
             let db = state.borrow().db.clone();
             let _ = db.set_setting("app_theme", serde_json::to_string(&next_theme).unwrap_or_default());
+        });
+    }
+    {
+        let state = state.clone();
+        let win = w.window.clone();
+        w.prefs_btn.connect_clicked(move |_| {
+            let db = state.borrow().db.clone();
+            show_preferences_dialog(&win, db);
         });
     }
 
@@ -643,16 +710,22 @@ fn load_note_into_editor(state: &Rc<RefCell<HubState>>, w: &HubWidgets, note_id:
         let mut s = state.borrow_mut();
         s.is_loading_note = true;
         s.selected_note_id = Some(note.id);
+        s.selected_note_style = note.style.clone();
     }
 
     w.title_entry.set_text(&note.title);
-    let buf = w.text_view.buffer();
-    buf.begin_irreversible_action();
-    let text = RichDoc::from_json(&note.body_json)
-        .map(|d| d.to_plain_text())
-        .unwrap_or_else(|_| note.plain_text.clone());
-    buf.set_text(&text);
-    buf.end_irreversible_action();
+    let doc = RichDoc::from_json(&note.body_json)
+        .unwrap_or_else(|_| RichDoc::from_plain_text(&note.plain_text));
+    let s_cb = state.clone();
+    let w_cb = w.clone();
+    load_rich_doc(
+        &w.text_view,
+        &doc,
+        Rc::new(move || {
+            schedule_debounced_save(&s_cb, &w_cb);
+        }),
+    );
+    apply_note_style(note.id, &note.style, &w.editor_vbox, &w.text_view);
 
     w.pin_btn.set_active(note.is_pinned);
     let in_trash = note.is_trashed;
@@ -682,8 +755,7 @@ fn schedule_debounced_save(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
 
     let title = w.title_entry.text().to_string();
     let buf = w.text_view.buffer();
-    let text = buf.text(&buf.start_iter(), &buf.end_iter(), false).to_string();
-    let doc = RichDoc::from_plain_text(&text);
+    let doc = extract_rich_doc(&buf);
 
     {
         let mut s = state.borrow_mut();

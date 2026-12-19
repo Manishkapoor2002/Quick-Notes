@@ -1,0 +1,364 @@
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gtk4::gdk;
+use gtk4::pango;
+use gtk4::prelude::*;
+use libadwaita as adw;
+use notes_core::{AppTheme, NoteStyle};
+use notes_db::DbHandle;
+
+use crate::rich_codec::TAG_LINE_HEIGHT;
+
+/// Curated light/dark-adaptive note surface presets: (Name, Light Hex, Dark Hex).
+pub const NOTE_COLOR_PRESETS: &[(&str, &str, &str)] = &[
+    ("Default", "", ""),
+    ("Yellow", "#FEF9C3", "#423A1A"),
+    ("Mint", "#DCFCE7", "#183B28"),
+    ("Sky", "#E0F2FE", "#173347"),
+    ("Lavender", "#F3E8FF", "#322245"),
+    ("Rose", "#FFE4E6", "#451F26"),
+    ("Sand", "#F5EFE6", "#38322A"),
+    ("Graphite", "#E5E7EB", "#2B2D31"),
+];
+
+/// Computes relative luminance and picks `#1E1E1E` or `#F8FAFC` for legible foreground contrast.
+pub fn contrast_fg_for_hex(hex: &str) -> &'static str {
+    let Ok(rgba) = gdk::RGBA::parse(hex) else {
+        return "#1E1E1E";
+    };
+    let lum = 0.2126 * rgba.red() + 0.7152 * rgba.green() + 0.0722 * rgba.blue();
+    if lum > 0.45 { "#1E1E1E" } else { "#F8FAFC" }
+}
+
+/// Applies per-note surface color, font family/size, line-height, and paragraph spacing
+/// to `surface_widget` and `text_view`.
+pub fn apply_note_style(
+    note_id: i64,
+    style: &NoteStyle,
+    surface_widget: &impl IsA<gtk4::Widget>,
+    text_view: &gtk4::TextView,
+) {
+    let class_name = format!("note-surface-{note_id}");
+    surface_widget.add_css_class(&class_name);
+
+    let mut css = String::new();
+    if let Some(bg) = &style.bg_color {
+        if !bg.is_empty() {
+            let dark_bg = NOTE_COLOR_PRESETS
+                .iter()
+                .find(|(_, l, _)| *l == bg.as_str())
+                .map(|(_, _, d)| *d)
+                .filter(|d| !d.is_empty())
+                .unwrap_or(bg.as_str());
+            let fg_light = style
+                .fg_color
+                .as_deref()
+                .unwrap_or_else(|| contrast_fg_for_hex(bg));
+            let fg_dark = style
+                .fg_color
+                .as_deref()
+                .unwrap_or_else(|| contrast_fg_for_hex(dark_bg));
+
+            css.push_str(&format!(
+                ".{class_name} {{ background-color: {bg}; color: {fg_light}; }}\n\
+                 @media (prefers-color-scheme: dark) {{ .{class_name} {{ background-color: {dark_bg}; color: {fg_dark}; }} }}\n"
+            ));
+        }
+    }
+
+    if style.font_family.is_some() || style.font_size_pt.is_some() {
+        let mut font_rules = String::new();
+        if let Some(fam) = &style.font_family {
+            if !fam.is_empty() {
+                font_rules.push_str(&format!("font-family: \"{fam}\"; "));
+            }
+        }
+        if let Some(sz) = style.font_size_pt {
+            font_rules.push_str(&format!("font-size: {sz:.1}pt; "));
+        }
+        if !font_rules.is_empty() {
+            css.push_str(&format!(".{class_name} textview {{ {font_rules} }}\n"));
+        }
+    }
+
+    if !css.is_empty() {
+        if let Some(display) = gdk::Display::default() {
+            let provider = gtk4::CssProvider::new();
+            provider.load_from_string(&css);
+            gtk4::style_context_add_provider_for_display(
+                &display,
+                &provider,
+                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+            );
+        }
+    }
+
+    // Paragraph spacing & line height
+    text_view.set_pixels_above_lines(style.pixels_above_lines.unwrap_or(2));
+    text_view.set_pixels_below_lines(style.pixels_below_lines.unwrap_or(4));
+    text_view.set_pixels_inside_wrap(2);
+
+    let buf = text_view.buffer();
+    let start = buf.start_iter();
+    let end = buf.end_iter();
+    if let Some(tag) = buf.tag_table().lookup(TAG_LINE_HEIGHT) {
+        if let Some(lh) = style.line_height {
+            tag.set_line_height(lh as f32);
+            buf.apply_tag(&tag, &start, &end);
+        } else {
+            buf.remove_tag(&tag, &start, &end);
+        }
+    }
+}
+
+/// Builds the Note Appearance Popover (colors, font selector, size, line height, spacing).
+pub fn build_appearance_popover(
+    parent_window: &impl IsA<gtk4::Window>,
+    get_style: Rc<dyn Fn() -> NoteStyle>,
+    on_style_changed: Rc<dyn Fn(NoteStyle)>,
+) -> gtk4::Popover {
+    let vbox = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(10)
+        .margin_start(12)
+        .margin_end(12)
+        .margin_top(12)
+        .margin_bottom(12)
+        .width_request(260)
+        .build();
+
+    vbox.append(
+        &gtk4::Label::builder()
+            .label("Note Color")
+            .xalign(0.0)
+            .css_classes(["heading"])
+            .build(),
+    );
+
+    let color_grid = gtk4::FlowBox::builder()
+        .max_children_per_line(4)
+        .selection_mode(gtk4::SelectionMode::None)
+        .row_spacing(6)
+        .column_spacing(6)
+        .build();
+
+    for (name, light_hex, _) in NOTE_COLOR_PRESETS {
+        let btn = gtk4::Button::builder()
+            .label(*name)
+            .css_classes(["flat"])
+            .build();
+        let get_s = get_style.clone();
+        let on_c = on_style_changed.clone();
+        let hex_owned = (*light_hex).to_string();
+        btn.connect_clicked(move |_| {
+            let mut style = get_s();
+            style.bg_color = if hex_owned.is_empty() {
+                None
+            } else {
+                Some(hex_owned.clone())
+            };
+            on_c(style);
+        });
+        color_grid.insert(&btn, -1);
+    }
+    vbox.append(&color_grid);
+
+    // Custom RGBA color picker
+    let custom_color_btn = gtk4::ColorDialogButton::new(Some(gtk4::ColorDialog::new()));
+    let custom_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    custom_row.append(&gtk4::Label::builder().label("Custom Color").hexpand(true).xalign(0.0).build());
+    custom_row.append(&custom_color_btn);
+    {
+        let get_s = get_style.clone();
+        let on_c = on_style_changed.clone();
+        custom_color_btn.connect_rgba_notify(move |btn| {
+            let rgba = btn.rgba();
+            let hex = format!(
+                "#{:02X}{:02X}{:02X}",
+                (rgba.red() * 255.0) as u8,
+                (rgba.green() * 255.0) as u8,
+                (rgba.blue() * 255.0) as u8
+            );
+            let mut style = get_s();
+            style.bg_color = Some(hex);
+            on_c(style);
+        });
+    }
+    vbox.append(&custom_row);
+
+    vbox.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+
+    // Font selector via native gtk4::FontDialog
+    let font_btn = gtk4::Button::builder().label("Choose Font…").build();
+    {
+        let win = parent_window.as_ref().clone();
+        let get_s = get_style.clone();
+        let on_c = on_style_changed.clone();
+        font_btn.connect_clicked(move |_| {
+            let dialog = gtk4::FontDialog::new();
+            let style = get_s();
+            let initial = style
+                .font_family
+                .as_deref()
+                .map(pango::FontDescription::from_string);
+            let get_s2 = get_s.clone();
+            let on_c2 = on_c.clone();
+            dialog.choose_font(
+                Some(&win),
+                initial.as_ref(),
+                None::<&gtk4::gio::Cancellable>,
+                move |res| {
+                    if let Ok(desc) = res {
+                        let mut s = get_s2();
+                        s.font_family = desc.family().map(|g| g.to_string());
+                        if desc.size() > 0 {
+                            s.font_size_pt = Some(f64::from(desc.size()) / f64::from(pango::SCALE));
+                        }
+                        on_c2(s);
+                    }
+                },
+            );
+        });
+    }
+    vbox.append(&font_btn);
+
+    // Font size stepper (10..32 pt)
+    let size_spin = gtk4::SpinButton::with_range(10.0, 32.0, 1.0);
+    size_spin.set_value(get_style().font_size_pt.unwrap_or(13.0));
+    let size_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    size_row.append(&gtk4::Label::builder().label("Font Size (pt)").hexpand(true).xalign(0.0).build());
+    size_row.append(&size_spin);
+    {
+        let get_s = get_style.clone();
+        let on_c = on_style_changed.clone();
+        size_spin.connect_value_changed(move |sp| {
+            let mut s = get_s();
+            s.font_size_pt = Some(sp.value());
+            on_c(s);
+        });
+    }
+    vbox.append(&size_row);
+
+    // Line height multiplier (1.0..2.2)
+    let lh_spin = gtk4::SpinButton::with_range(1.0, 2.2, 0.1);
+    lh_spin.set_digits(1);
+    lh_spin.set_value(get_style().line_height.unwrap_or(1.3));
+    let lh_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    lh_row.append(&gtk4::Label::builder().label("Line Height").hexpand(true).xalign(0.0).build());
+    lh_row.append(&lh_spin);
+    {
+        let get_s = get_style.clone();
+        let on_c = on_style_changed.clone();
+        lh_spin.connect_value_changed(move |sp| {
+            let mut s = get_s();
+            s.line_height = Some(sp.value());
+            on_c(s);
+        });
+    }
+    vbox.append(&lh_row);
+
+    // Paragraph spacing (0..24 px)
+    let gap_spin = gtk4::SpinButton::with_range(0.0, 24.0, 2.0);
+    gap_spin.set_value(f64::from(get_style().pixels_below_lines.unwrap_or(4)));
+    let gap_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    gap_row.append(&gtk4::Label::builder().label("Paragraph Gap (px)").hexpand(true).xalign(0.0).build());
+    gap_row.append(&gap_spin);
+    {
+        let get_s = get_style.clone();
+        let on_c = on_style_changed.clone();
+        gap_spin.connect_value_changed(move |sp| {
+            let mut s = get_s();
+            let px = sp.value() as i32;
+            s.pixels_above_lines = Some(px / 2);
+            s.pixels_below_lines = Some(px);
+            on_c(s);
+        });
+    }
+    vbox.append(&gap_row);
+
+    // Reset button
+    let reset_btn = gtk4::Button::builder()
+        .label("Reset to Default")
+        .css_classes(["flat"])
+        .build();
+    {
+        let on_c = on_style_changed;
+        reset_btn.connect_clicked(move |_| {
+            on_c(NoteStyle::default());
+        });
+    }
+    vbox.append(&reset_btn);
+
+    gtk4::Popover::builder().child(&vbox).build()
+}
+
+/// Presents the Global Preferences dialog (`AdwPreferencesDialog`).
+pub fn show_preferences_dialog(parent: &impl IsA<gtk4::Widget>, db: DbHandle) {
+    let dialog = adw::PreferencesDialog::builder()
+        .title("Preferences")
+        .build();
+
+    let appearance_page = adw::PreferencesPage::builder()
+        .title("Appearance")
+        .icon_name("preferences-desktop-appearance-symbolic")
+        .build();
+
+    let theme_group = adw::PreferencesGroup::builder()
+        .title("Theme & Readability")
+        .build();
+
+    let theme_model = gtk4::StringList::new(&["System", "Light", "Dark"]);
+    let current_idx = match adw::StyleManager::default().color_scheme() {
+        adw::ColorScheme::ForceLight => 1,
+        adw::ColorScheme::ForceDark => 2,
+        _ => 0,
+    };
+    let theme_row = adw::ComboRow::builder()
+        .title("Color Scheme")
+        .model(&theme_model)
+        .selected(current_idx)
+        .build();
+
+    let db_theme = db.clone();
+    theme_row.connect_selected_notify(move |row| {
+        let (scheme, theme) = match row.selected() {
+            1 => (adw::ColorScheme::ForceLight, AppTheme::Light),
+            2 => (adw::ColorScheme::ForceDark, AppTheme::Dark),
+            _ => (adw::ColorScheme::Default, AppTheme::System),
+        };
+        adw::StyleManager::default().set_color_scheme(scheme);
+        let _ = db_theme.set_setting(
+            "app_theme",
+            serde_json::to_string(&theme).unwrap_or_default(),
+        );
+    });
+    theme_group.add(&theme_row);
+
+    #[cfg(feature = "spellcheck")]
+    {
+        let spell_row = adw::SwitchRow::builder()
+            .title("Offline Spellcheck")
+            .subtitle("Check spelling locally using Enchant/Hunspell")
+            .active(
+                db.get_setting("spellcheck_enabled")
+                    .ok()
+                    .flatten()
+                    .as_deref()
+                    == Some("true"),
+            )
+            .build();
+        let db_sp = db;
+        spell_row.connect_active_notify(move |r| {
+            let _ = db_sp.set_setting(
+                "spellcheck_enabled",
+                if r.is_active() { "true" } else { "false" },
+            );
+        });
+        theme_group.add(&spell_row);
+    }
+
+    appearance_page.add(&theme_group);
+    dialog.add(&appearance_page);
+    dialog.present(Some(parent));
+}

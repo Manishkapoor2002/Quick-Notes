@@ -1,5 +1,8 @@
+mod appearance;
 mod dialogs;
+mod formatting_bar;
 mod hub;
+mod rich_codec;
 
 use std::cell::RefCell;
 use std::rc::Rc;
