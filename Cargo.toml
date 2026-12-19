@@ -1,0 +1,34 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/notes-core",
+    "crates/notes-db",
+    "crates/notes-desktop",
+    "crates/notes-ui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+notes-core = { path = "crates/notes-core" }
+notes-db = { path = "crates/notes-db" }
+notes-desktop = { path = "crates/notes-desktop" }
+
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+anyhow = "1.0"
+tracing = "0.1"
+uuid = { version = "1.11", features = ["v4"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+rusqlite = { version = "0.43", features = ["bundled", "backup"] }
+rusqlite_migration = "2.9"
+flate2 = "1.0"
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 1
