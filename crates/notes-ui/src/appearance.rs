@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -7,6 +8,8 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use notes_core::{AppTheme, NoteStyle};
 use notes_db::DbHandle;
+use notes_desktop::autostart;
+use notes_desktop::shortcuts::HotkeyStatus;
 
 use crate::rich_codec::TAG_LINE_HEIGHT;
 
@@ -294,7 +297,12 @@ pub fn build_appearance_popover(
 }
 
 /// Presents the Global Preferences dialog (`AdwPreferencesDialog`).
-pub fn show_preferences_dialog(parent: &impl IsA<gtk4::Widget>, db: DbHandle) {
+pub fn show_preferences_dialog(
+    parent: &impl IsA<gtk4::Widget>,
+    db: DbHandle,
+    app_id: &str,
+    hotkey_status: &Rc<RefCell<HotkeyStatus>>,
+) {
     let dialog = adw::PreferencesDialog::builder()
         .title("Preferences")
         .build();
@@ -348,7 +356,7 @@ pub fn show_preferences_dialog(parent: &impl IsA<gtk4::Widget>, db: DbHandle) {
                     == Some("true"),
             )
             .build();
-        let db_sp = db;
+        let db_sp = db.clone();
         spell_row.connect_active_notify(move |r| {
             let _ = db_sp.set_setting(
                 "spellcheck_enabled",
@@ -360,5 +368,65 @@ pub fn show_preferences_dialog(parent: &impl IsA<gtk4::Widget>, db: DbHandle) {
 
     appearance_page.add(&theme_group);
     dialog.add(&appearance_page);
+
+    // Desktop & Wayland Behavior Page
+    let desktop_page = adw::PreferencesPage::builder()
+        .title("Desktop")
+        .icon_name("preferences-system-symbolic")
+        .build();
+
+    let tray_group = adw::PreferencesGroup::builder()
+        .title("System Tray & Startup")
+        .build();
+
+    let close_to_tray_enabled = db
+        .get_setting("close_to_tray")
+        .ok()
+        .flatten()
+        .as_deref()
+        != Some("false");
+    let close_tray_row = adw::SwitchRow::builder()
+        .title("Close to System Tray")
+        .subtitle("Keep Quick Notes running in the top bar when closing the hub window")
+        .active(close_to_tray_enabled)
+        .build();
+    {
+        let db_c = db.clone();
+        close_tray_row.connect_active_notify(move |r| {
+            let _ = db_c.set_setting(
+                "close_to_tray",
+                if r.is_active() { "true" } else { "false" },
+            );
+        });
+    }
+    tray_group.add(&close_tray_row);
+
+    let autostart_row = adw::SwitchRow::builder()
+        .title("Start Minimized on Login")
+        .subtitle("Launch quietly into the system tray when logging into Ubuntu")
+        .active(autostart::is_autostart_enabled(app_id))
+        .build();
+    {
+        let app_id_owned = app_id.to_string();
+        autostart_row.connect_active_notify(move |r| {
+            let _ = autostart::set_autostart_enabled(&app_id_owned, r.is_active());
+        });
+    }
+    tray_group.add(&autostart_row);
+
+    let hotkey_subtitle = match &*hotkey_status.borrow() {
+        HotkeyStatus::PendingConsent => "Waiting for GNOME GlobalShortcuts consent…".to_string(),
+        HotkeyStatus::Bound(desc) => format!("Bound via Wayland portal: {desc}"),
+        HotkeyStatus::DeniedOrUnavailable(msg) => msg.clone(),
+    };
+    let hotkey_row = adw::ActionRow::builder()
+        .title("Quick Sticky Shortcut")
+        .subtitle(&hotkey_subtitle)
+        .build();
+    tray_group.add(&hotkey_row);
+
+    desktop_page.add(&tray_group);
+    dialog.add(&desktop_page);
+
     dialog.present(Some(parent));
 }

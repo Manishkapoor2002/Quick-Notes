@@ -10,11 +10,14 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use notes_core::{AppTheme, BackupPolicy, NewNote, Note, NoteFilter, NoteStyle, RichDoc};
 use notes_db::DbHandle;
+use notes_desktop::shortcuts::HotkeyStatus;
 
 use crate::appearance::{apply_note_style, build_appearance_popover, show_preferences_dialog};
 use crate::dialogs::{show_add_tag_dialog, show_empty_trash_dialog, show_new_folder_dialog};
 use crate::formatting_bar::{attach_editor_shortcuts, build_formatting_bar};
 use crate::rich_codec::{create_tag_table, extract_rich_doc, load_rich_doc};
+use crate::sticky::StickyManager;
+use crate::sync_bus::{SyncBus, SyncEvent};
 
 struct NoteRowItem {
     id: i64,
@@ -26,7 +29,14 @@ struct NoteRowItem {
 }
 
 struct HubState {
+    app: adw::Application,
     db: DbHandle,
+    bus: SyncBus,
+    sticky_mgr: StickyManager,
+    app_id: &'static str,
+    hotkey_status: Rc<RefCell<HotkeyStatus>>,
+    is_quitting: Rc<RefCell<bool>>,
+    hub_source_id: u64,
     filter: NoteFilter,
     selected_note_id: Option<i64>,
     selected_note_style: NoteStyle,
@@ -52,6 +62,7 @@ struct HubWidgets {
     title_entry: gtk4::Entry,
     text_view: gtk4::TextView,
     pin_btn: gtk4::ToggleButton,
+    popout_btn: gtk4::Button,
     trash_btn: gtk4::Button,
     restore_btn: gtk4::Button,
     delete_perm_btn: gtk4::Button,
@@ -60,7 +71,15 @@ struct HubWidgets {
     theme_btn: gtk4::Button,
 }
 
-pub fn build_main_hub(app: &adw::Application, db: DbHandle) -> adw::ApplicationWindow {
+pub fn build_main_hub(
+    app: &adw::Application,
+    db: DbHandle,
+    bus: SyncBus,
+    sticky_mgr: StickyManager,
+    app_id: &'static str,
+    hotkey_status: Rc<RefCell<HotkeyStatus>>,
+    is_quitting: Rc<RefCell<bool>>,
+) -> adw::ApplicationWindow {
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Quick Notes")
@@ -203,6 +222,10 @@ pub fn build_main_hub(app: &adw::Application, db: DbHandle) -> adw::ApplicationW
         .icon_name("color-select-symbolic")
         .tooltip_text("Note Appearance (Color, Font, Spacing)")
         .build();
+    let popout_btn = gtk4::Button::builder()
+        .icon_name("window-new-symbolic")
+        .tooltip_text("Pop Out as Sticky")
+        .build();
     let trash_btn = gtk4::Button::builder()
         .icon_name("user-trash-symbolic")
         .tooltip_text("Move to Trash")
@@ -222,6 +245,7 @@ pub fn build_main_hub(app: &adw::Application, db: DbHandle) -> adw::ApplicationW
     editor_header.pack_start(&pin_btn);
     editor_header.pack_start(&add_tag_btn);
     editor_header.pack_start(&appearance_btn);
+    editor_header.pack_start(&popout_btn);
     editor_header.pack_end(&trash_btn);
     editor_header.pack_end(&delete_perm_btn);
     editor_header.pack_end(&restore_btn);
@@ -303,8 +327,16 @@ pub fn build_main_hub(app: &adw::Application, db: DbHandle) -> adw::ApplicationW
 
     window.set_content(Some(&split_view));
 
+    let hub_source_id = bus.next_source_id();
     let state = Rc::new(RefCell::new(HubState {
+        app: app.clone(),
         db,
+        bus: bus.clone(),
+        sticky_mgr,
+        app_id,
+        hotkey_status,
+        is_quitting,
+        hub_source_id,
         filter: NoteFilter::All,
         selected_note_id: None,
         selected_note_style: NoteStyle::default(),
@@ -329,6 +361,7 @@ pub fn build_main_hub(app: &adw::Application, db: DbHandle) -> adw::ApplicationW
         title_entry,
         text_view: text_view.clone(),
         pin_btn,
+        popout_btn,
         trash_btn,
         restore_btn,
         delete_perm_btn,
@@ -359,14 +392,24 @@ pub fn build_main_hub(app: &adw::Application, db: DbHandle) -> adw::ApplicationW
             &window,
             Rc::new(move || s_get.borrow().selected_note_style.clone()),
             Rc::new(move |new_style| {
-                let (db, note_id) = {
+                let (db, note_id, bus, src_id) = {
                     let mut st = s_set.borrow_mut();
                     st.selected_note_style = new_style.clone();
-                    (st.db.clone(), st.selected_note_id)
+                    (
+                        st.db.clone(),
+                        st.selected_note_id,
+                        st.bus.clone(),
+                        st.hub_source_id,
+                    )
                 };
                 if let Some(id) = note_id {
                     apply_note_style(id, &new_style, &wc.editor_vbox, &wc.text_view);
-                    let _ = db.update_note_style(id, new_style);
+                    let _ = db.update_note_style(id, new_style.clone());
+                    bus.publish(SyncEvent::NoteStyleUpdated {
+                        note_id: id,
+                        style: new_style,
+                        source_id: src_id,
+                    });
                     refresh_notes_list(&s_set, &wc);
                 }
             }),
@@ -527,18 +570,30 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         });
     }
 
+    // Pop Out as Sticky
+    {
+        let state = state.clone();
+        w.popout_btn.connect_clicked(move |_| {
+            let s = state.borrow();
+            if let Some(note_id) = s.selected_note_id {
+                s.sticky_mgr.open_note(&s.app, &s.db, &s.bus, note_id);
+            }
+        });
+    }
+
     // Trash / Restore / Delete Permanently / Empty Trash
     {
         let state = state.clone();
         let wc = w.clone();
         w.trash_btn.connect_clicked(move |_| {
-            let (db, note_id) = {
+            let (db, note_id, bus) = {
                 let s = state.borrow();
-                (s.db.clone(), s.selected_note_id)
+                (s.db.clone(), s.selected_note_id, s.bus.clone())
             };
             if let Some(id) = note_id {
                 flush_dirty_now(&state);
                 let _ = db.set_note_trashed(id, true);
+                bus.publish(SyncEvent::NoteTrashed { note_id: id });
                 state.borrow_mut().selected_note_id = None;
                 wc.editor_stack.set_visible_child_name("empty");
                 refresh_notes_list(&state, &wc);
@@ -636,8 +691,11 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         let state = state.clone();
         let win = w.window.clone();
         w.prefs_btn.connect_clicked(move |_| {
-            let db = state.borrow().db.clone();
-            show_preferences_dialog(&win, db);
+            let (db, app_id, hk) = {
+                let s = state.borrow();
+                (s.db.clone(), s.app_id, s.hotkey_status.clone())
+            };
+            show_preferences_dialog(&win, db, app_id, &hk);
         });
     }
 
@@ -665,12 +723,74 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         w.window.add_controller(key_ctrl);
     }
 
-    // Clean shutdown flush + dirty-aware backup
+    // Real-time SyncBus listener (updates from detached Sticky Windows)
     {
         let state = state.clone();
-        w.window.connect_close_request(move |_| {
+        let wc = w.clone();
+        let bus = state.borrow().bus.clone();
+        let hub_src = state.borrow().hub_source_id;
+        bus.subscribe(move |ev| match ev {
+            SyncEvent::NoteContentUpdated {
+                note_id,
+                title,
+                doc,
+                source_id,
+            } if *source_id != hub_src => {
+                let is_selected = state.borrow().selected_note_id == Some(*note_id);
+                if is_selected {
+                    state.borrow_mut().is_loading_note = true;
+                    if wc.title_entry.text().as_str() != title.as_str() {
+                        wc.title_entry.set_text(title);
+                    }
+                    let s_cb = state.clone();
+                    let w_cb = wc.clone();
+                    load_rich_doc(
+                        &wc.text_view,
+                        doc,
+                        Rc::new(move || schedule_debounced_save(&s_cb, &w_cb)),
+                    );
+                    state.borrow_mut().is_loading_note = false;
+                }
+                refresh_notes_list(&state, &wc);
+            }
+            SyncEvent::NoteStyleUpdated {
+                note_id,
+                style,
+                source_id,
+            } if *source_id != hub_src => {
+                if state.borrow().selected_note_id == Some(*note_id) {
+                    state.borrow_mut().selected_note_style = style.clone();
+                    apply_note_style(*note_id, style, &wc.editor_vbox, &wc.text_view);
+                }
+                refresh_notes_list(&state, &wc);
+            }
+            SyncEvent::FocusNoteInHub { note_id } => {
+                load_note_into_editor(&state, &wc, *note_id);
+                wc.window.present();
+            }
+            _ => {}
+        });
+    }
+
+    // Close-to-tray + clean shutdown flush
+    {
+        let state = state.clone();
+        w.window.connect_close_request(move |win| {
             flush_dirty_now(&state);
-            let db = state.borrow().db.clone();
+            let (db, is_quitting) = {
+                let s = state.borrow();
+                (s.db.clone(), *s.is_quitting.borrow())
+            };
+            let close_to_tray = db
+                .get_setting("close_to_tray")
+                .ok()
+                .flatten()
+                .as_deref()
+                != Some("false");
+            if !is_quitting && close_to_tray {
+                win.set_visible(false);
+                return glib::Propagation::Stop;
+            }
             let _ = db.backup_interval_if_dirty(BackupPolicy::default());
             glib::Propagation::Proceed
         });
@@ -759,7 +879,14 @@ fn schedule_debounced_save(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
 
     {
         let mut s = state.borrow_mut();
-        s.dirty_note = Some((note_id, title, doc));
+        s.dirty_note = Some((note_id, title.clone(), doc.clone()));
+        let src = s.hub_source_id;
+        s.bus.publish(SyncEvent::NoteContentUpdated {
+            note_id,
+            title,
+            doc,
+            source_id: src,
+        });
         if let Some(src) = s.debounce_source.take() {
             src.remove();
         }
