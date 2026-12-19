@@ -44,6 +44,7 @@ struct HubState {
     selected_note_id: Option<i64>,
     selected_note_style: NoteStyle,
     is_loading_note: bool,
+    is_refreshing_list: bool,
     dirty_note: Option<(i64, String, RichDoc)>,
     debounce_source: Option<glib::SourceId>,
 }
@@ -381,6 +382,7 @@ pub fn build_main_hub(
         selected_note_id: None,
         selected_note_style: NoteStyle::default(),
         is_loading_note: false,
+        is_refreshing_list: false,
         dirty_note: None,
         debounce_source: None,
     }));
@@ -567,6 +569,9 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         let state = state.clone();
         let wc = w.clone();
         w.notes_list.connect_row_selected(move |_, row| {
+            if state.borrow().is_refreshing_list {
+                return;
+            }
             flush_dirty_now(&state);
             let Some(row) = row else {
                 state.borrow_mut().selected_note_id = None;
@@ -1080,10 +1085,27 @@ fn schedule_debounced_save(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         let payload = state_clone.borrow_mut().dirty_note.take();
         if let Some((id, title, doc)) = payload {
             let db = state_clone.borrow().db.clone();
+            let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(1);
             std::thread::spawn(move || {
                 let _ = db.update_note_content(id, title, doc);
+                let _ = done_tx.send(());
             });
-            refresh_notes_list(&state_clone, &w_clone);
+            let s_ui = state_clone.clone();
+            let w_ui = w_clone.clone();
+            glib::timeout_add_local(Duration::from_millis(20), move || {
+                match done_rx.try_recv() {
+                    Ok(()) => {
+                        refresh_notes_list(&s_ui, &w_ui);
+                        glib::ControlFlow::Break
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        glib::ControlFlow::Break
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        glib::ControlFlow::Continue
+                    }
+                }
+            });
         }
     });
     state.borrow_mut().debounce_source = Some(source_id);
@@ -1103,6 +1125,7 @@ fn flush_dirty_now(state: &Rc<RefCell<HubState>>) {
 }
 
 fn refresh_notes_list(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
+    state.borrow_mut().is_refreshing_list = true;
     while let Some(child) = w.notes_list.first_child() {
         w.notes_list.remove(&child);
     }
@@ -1148,6 +1171,7 @@ fn refresh_notes_list(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
             w.notes_list.select_row(Some(&row));
         }
     }
+    state.borrow_mut().is_refreshing_list = false;
 }
 
 fn build_note_card_row(item: &NoteRowItem) -> gtk4::ListBoxRow {
