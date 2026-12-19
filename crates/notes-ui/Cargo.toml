@@ -8,6 +8,10 @@ license.workspace = true
 name = "quicknotes"
 path = "src/main.rs"
 
+[features]
+default = []
+spellcheck = []
+
 [dependencies]
 notes-core.workspace = true
 notes-db.workspace = true
