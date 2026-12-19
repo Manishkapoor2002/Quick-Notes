@@ -8,7 +8,10 @@ use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
-use notes_core::{AppTheme, BackupPolicy, NewNote, Note, NoteFilter, NoteStyle, RichDoc};
+use notes_core::{
+    AppTheme, BackupPolicy, NewNote, Note, NoteFilter, NoteStyle, RichDoc, export_notes_to_zip,
+    markdown_to_rich_doc, rich_doc_to_markdown, rich_doc_to_plain_text,
+};
 use notes_db::DbHandle;
 use notes_desktop::shortcuts::HotkeyStatus;
 
@@ -54,6 +57,11 @@ struct HubWidgets {
     new_folder_btn: gtk4::Button,
     new_note_btn: gtk4::Button,
     prefs_btn: gtk4::Button,
+    export_pop: gtk4::Popover,
+    export_md_btn: gtk4::Button,
+    export_txt_btn: gtk4::Button,
+    export_zip_btn: gtk4::Button,
+    import_btn: gtk4::Button,
     search_entry: gtk4::SearchEntry,
     notes_list: gtk4::ListBox,
     empty_trash_btn: gtk4::Button,
@@ -168,8 +176,39 @@ pub fn build_main_hub(
         .build();
     let prefs_btn = gtk4::Button::builder()
         .icon_name("emblem-system-symbolic")
-        .tooltip_text("Preferences")
+        .tooltip_text("Preferences & Backups")
         .build();
+
+    let export_pop_box = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(2)
+        .build();
+    let export_pop = gtk4::Popover::builder().child(&export_pop_box).build();
+    let export_md_btn = gtk4::Button::builder()
+        .label("Export Note (.md)")
+        .css_classes(["flat"])
+        .build();
+    let export_txt_btn = gtk4::Button::builder()
+        .label("Export Note (.txt)")
+        .css_classes(["flat"])
+        .build();
+    let export_zip_btn = gtk4::Button::builder()
+        .label("Export All Notes (.zip)")
+        .css_classes(["flat"])
+        .build();
+    let import_btn = gtk4::Button::builder()
+        .label("Import (.md / .txt)")
+        .css_classes(["flat"])
+        .build();
+    for b in [&export_md_btn, &export_txt_btn, &export_zip_btn, &import_btn] {
+        export_pop_box.append(b);
+    }
+    let export_menu_btn = gtk4::MenuButton::builder()
+        .icon_name("document-send-symbolic")
+        .tooltip_text("Export / Import")
+        .popover(&export_pop)
+        .build();
+
     let empty_trash_btn = gtk4::Button::builder()
         .label("Empty")
         .tooltip_text("Empty Trash")
@@ -178,6 +217,7 @@ pub fn build_main_hub(
         .build();
     list_header.pack_start(&new_note_btn);
     list_header.pack_end(&prefs_btn);
+    list_header.pack_end(&export_menu_btn);
     list_header.pack_end(&theme_btn);
     list_header.pack_end(&empty_trash_btn);
 
@@ -353,6 +393,11 @@ pub fn build_main_hub(
         new_folder_btn,
         new_note_btn,
         prefs_btn,
+        export_pop,
+        export_md_btn,
+        export_txt_btn,
+        export_zip_btn,
+        import_btn,
         search_entry,
         notes_list,
         empty_trash_btn,
@@ -689,13 +734,149 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
     }
     {
         let state = state.clone();
+        let wc = w.clone();
         let win = w.window.clone();
         w.prefs_btn.connect_clicked(move |_| {
             let (db, app_id, hk) = {
                 let s = state.borrow();
                 (s.db.clone(), s.app_id, s.hotkey_status.clone())
             };
-            show_preferences_dialog(&win, db, app_id, &hk);
+            let s_res = state.clone();
+            let w_res = wc.clone();
+            let win_gtk: gtk4::Window = win.clone().upcast();
+            show_preferences_dialog(
+                &win_gtk,
+                db,
+                app_id,
+                &hk,
+                Rc::new(move || {
+                    s_res.borrow_mut().selected_note_id = None;
+                    w_res.editor_stack.set_visible_child_name("empty");
+                    refresh_folders(&s_res, &w_res);
+                    refresh_tags(&s_res, &w_res);
+                    refresh_notes_list(&s_res, &w_res);
+                }),
+            );
+        });
+    }
+
+    // Export / Import handlers
+    {
+        let state = state.clone();
+        let win = w.window.clone();
+        let pop = w.export_pop.clone();
+        w.export_md_btn.connect_clicked(move |_| {
+            pop.popdown();
+            let Some(note_id) = state.borrow().selected_note_id else {
+                return;
+            };
+            let Ok(Some(note)) = state.borrow().db.get_note(note_id) else {
+                return;
+            };
+            let doc = RichDoc::from_json(&note.body_json)
+                .unwrap_or_else(|_| RichDoc::from_plain_text(&note.plain_text));
+            let content = rich_doc_to_markdown(&note.title, &doc);
+            let dialog = gtk4::FileDialog::builder()
+                .title("Export Note as Markdown")
+                .initial_name("note.md")
+                .build();
+            dialog.save(Some(&win), None::<&gtk4::gio::Cancellable>, move |res| {
+                if let Ok(file) = res {
+                    if let Some(path) = file.path() {
+                        let _ = std::fs::write(path, content.as_bytes());
+                    }
+                }
+            });
+        });
+    }
+    {
+        let state = state.clone();
+        let win = w.window.clone();
+        let pop = w.export_pop.clone();
+        w.export_txt_btn.connect_clicked(move |_| {
+            pop.popdown();
+            let Some(note_id) = state.borrow().selected_note_id else {
+                return;
+            };
+            let Ok(Some(note)) = state.borrow().db.get_note(note_id) else {
+                return;
+            };
+            let doc = RichDoc::from_json(&note.body_json)
+                .unwrap_or_else(|_| RichDoc::from_plain_text(&note.plain_text));
+            let content = rich_doc_to_plain_text(&note.title, &doc);
+            let dialog = gtk4::FileDialog::builder()
+                .title("Export Note as Plain Text")
+                .initial_name("note.txt")
+                .build();
+            dialog.save(Some(&win), None::<&gtk4::gio::Cancellable>, move |res| {
+                if let Ok(file) = res {
+                    if let Some(path) = file.path() {
+                        let _ = std::fs::write(path, content.as_bytes());
+                    }
+                }
+            });
+        });
+    }
+    {
+        let state = state.clone();
+        let win = w.window.clone();
+        let pop = w.export_pop.clone();
+        w.export_zip_btn.connect_clicked(move |_| {
+            pop.popdown();
+            let db = state.borrow().db.clone();
+            let notes = db.list_notes(NoteFilter::All).unwrap_or_default();
+            let folders = db.list_folders().unwrap_or_default();
+            let dialog = gtk4::FileDialog::builder()
+                .title("Export All Notes (ZIP)")
+                .initial_name("quicknotes-export.zip")
+                .build();
+            dialog.save(Some(&win), None::<&gtk4::gio::Cancellable>, move |res| {
+                if let Ok(file) = res {
+                    if let Some(path) = file.path() {
+                        let _ = export_notes_to_zip(&path, &notes, &folders);
+                    }
+                }
+            });
+        });
+    }
+    {
+        let state = state.clone();
+        let wc = w.clone();
+        let win = w.window.clone();
+        let pop = w.export_pop.clone();
+        w.import_btn.connect_clicked(move |_| {
+            pop.popdown();
+            let dialog = gtk4::FileDialog::builder()
+                .title("Import Markdown or Text Note")
+                .build();
+            let state = state.clone();
+            let wc = wc.clone();
+            dialog.open(Some(&win), None::<&gtk4::gio::Cancellable>, move |res| {
+                if let Ok(file) = res {
+                    if let Some(path) = file.path() {
+                        if let Ok(raw) = std::fs::read_to_string(&path) {
+                            let (parsed_title, doc) = markdown_to_rich_doc(&raw);
+                            let title = if parsed_title.is_empty() {
+                                path.file_stem()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("Imported Note")
+                                    .to_string()
+                            } else {
+                                parsed_title
+                            };
+                            let db = state.borrow().db.clone();
+                            if let Ok(note) = db.create_note(NewNote {
+                                title,
+                                doc,
+                                ..Default::default()
+                            }) {
+                                refresh_notes_list(&state, &wc);
+                                load_note_into_editor(&state, &wc, note.id);
+                            }
+                        }
+                    }
+                }
+            });
         });
     }
 

@@ -1,6 +1,7 @@
 use notes_core::{
-    Block, BlockType, CoreError, Mark, RichDoc, Span, byte_to_char_index, char_len,
-    char_range_to_byte_range, sanitize_fts5_query, slice_chars,
+    Block, BlockType, CoreError, Folder, Mark, Note, NoteStyle, RichDoc, Span, byte_to_char_index,
+    char_len, char_range_to_byte_range, export_notes_to_zip, markdown_to_rich_doc,
+    rich_doc_to_markdown, rich_doc_to_plain_text, sanitize_fts5_query, slice_chars,
 };
 
 #[test]
@@ -93,4 +94,84 @@ fn fts5_query_sanitizer_handles_edge_cases() {
         sanitize_fts5_query("rust"),
         Some("\"rust\"*".to_string())
     );
+}
+
+#[test]
+fn markdown_and_zip_export_import_roundtrip() {
+    let doc = RichDoc {
+        version: 1,
+        blocks: vec![
+            Block {
+                block_type: BlockType::Heading,
+                level: Some(2),
+                checked: None,
+                indent: 0,
+                text: "Section 🚀".into(),
+                spans: vec![],
+            },
+            Block {
+                block_type: BlockType::Paragraph,
+                level: None,
+                checked: None,
+                indent: 0,
+                text: "Hello world!".into(),
+                spans: vec![Span {
+                    start: 6,
+                    end: 11,
+                    marks: vec![Mark::Bold],
+                    fg: None,
+                    bg: None,
+                }],
+            },
+            Block::checklist("Buy milk", true),
+            Block::checklist("Write tests", false),
+        ],
+    };
+
+    let md = rich_doc_to_markdown("My Note", &doc);
+    assert!(md.contains("# My Note"));
+    assert!(md.contains("**world**"));
+    assert!(md.contains("- [x] Buy milk"));
+    assert!(md.contains("- [ ] Write tests"));
+
+    let (parsed_title, parsed_doc) = markdown_to_rich_doc(&md);
+    assert_eq!(parsed_title, "My Note");
+    assert_eq!(parsed_doc.blocks.len(), 4);
+    assert_eq!(parsed_doc.blocks[0].block_type, BlockType::Heading);
+    assert_eq!(parsed_doc.blocks[1].spans[0].marks, vec![Mark::Bold]);
+    assert_eq!(parsed_doc.blocks[2].checked, Some(true));
+    assert_eq!(parsed_doc.blocks[3].checked, Some(false));
+
+    let txt = rich_doc_to_plain_text("My Note", &doc);
+    assert!(txt.contains("[x] Buy milk"));
+
+    // Bulk ZIP export
+    let tmp = std::env::temp_dir().join("quicknotes_test_export.zip");
+    let note = Note {
+        id: 1,
+        uuid: "u1".into(),
+        folder_id: Some(10),
+        title: "My Note".into(),
+        body_json: doc.to_json().unwrap(),
+        plain_text: doc.to_plain_text(),
+        style: NoteStyle::default(),
+        is_pinned: true,
+        is_sticky_open: false,
+        sticky_width: 320,
+        sticky_height: 340,
+        is_trashed: false,
+        created_at: 100,
+        updated_at: 200,
+    };
+    let folder = Folder {
+        id: 10,
+        name: "Work".into(),
+        color_hex: None,
+        sort_order: 0,
+        created_at: 100,
+    };
+    let count = export_notes_to_zip(&tmp, &[note], &[folder]).unwrap();
+    assert_eq!(count, 1);
+    assert!(tmp.exists());
+    let _ = std::fs::remove_file(&tmp);
 }

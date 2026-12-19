@@ -11,6 +11,7 @@ path = "src/main.rs"
 [features]
 default = []
 spellcheck = []
+encryption = ["notes-db/encryption"]
 
 [dependencies]
 notes-core.workspace = true

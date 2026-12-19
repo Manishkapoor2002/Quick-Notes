@@ -1,0 +1,426 @@
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::Path;
+
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
+
+use crate::error::CoreError;
+use crate::models::{Folder, Note};
+use crate::rich_doc::{Block, BlockType, Mark, RICH_DOC_VERSION, RichDoc, Span};
+use crate::utf8::char_len;
+
+/// Exports a `RichDoc` to clean Markdown, preserving headings, checklists,
+/// bulleted/ordered lists, code blocks, and inline marks (`**bold**`, `*italic*`, `` `code` ``, `~~strike~~`).
+pub fn rich_doc_to_markdown(title: &str, doc: &RichDoc) -> String {
+    let mut out = String::new();
+    if !title.trim().is_empty() {
+        out.push_str("# ");
+        out.push_str(title.trim());
+        out.push_str("\n\n");
+    }
+
+    for (idx, block) in doc.blocks.iter().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        let indent_prefix = "  ".repeat(usize::from(block.indent));
+        out.push_str(&indent_prefix);
+
+        match block.block_type {
+            BlockType::Heading => {
+                let hashes = "#".repeat(usize::from(block.level.unwrap_or(1).clamp(1, 3)));
+                out.push_str(&hashes);
+                out.push(' ');
+                out.push_str(&render_inline_markdown(&block.text, &block.spans));
+            }
+            BlockType::Checklist => {
+                let mark = if block.checked.unwrap_or(false) {
+                    "x"
+                } else {
+                    " "
+                };
+                out.push_str(&format!("- [{mark}] "));
+                out.push_str(&render_inline_markdown(&block.text, &block.spans));
+            }
+            BlockType::Bullet => {
+                out.push_str("- ");
+                out.push_str(&render_inline_markdown(&block.text, &block.spans));
+            }
+            BlockType::Ordered => {
+                out.push_str("1. ");
+                out.push_str(&render_inline_markdown(&block.text, &block.spans));
+            }
+            BlockType::Code => {
+                out.push_str("```\n");
+                out.push_str(&block.text);
+                out.push_str("\n```");
+            }
+            BlockType::Paragraph => {
+                out.push_str(&render_inline_markdown(&block.text, &block.spans));
+            }
+        }
+    }
+    out.push('\n');
+    out
+}
+
+fn render_inline_markdown(text: &str, spans: &[Span]) -> String {
+    if spans.is_empty() || text.is_empty() {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut sorted = spans.to_vec();
+    sorted.sort_by_key(|s| (s.start, s.end));
+
+    let mut out = String::new();
+    let mut cursor = 0usize;
+
+    for span in sorted {
+        if span.start < cursor || span.end > chars.len() || span.start >= span.end {
+            continue;
+        }
+        for &c in &chars[cursor..span.start] {
+            out.push(c);
+        }
+        let slice: String = chars[span.start..span.end].iter().collect();
+        let mut wrapped = slice;
+        if span.marks.contains(&Mark::Code) {
+            wrapped = format!("`{wrapped}`");
+        }
+        if span.marks.contains(&Mark::Strikethrough) {
+            wrapped = format!("~~{wrapped}~~");
+        }
+        if span.marks.contains(&Mark::Italic) {
+            wrapped = format!("*{wrapped}*");
+        }
+        if span.marks.contains(&Mark::Bold) {
+            wrapped = format!("**{wrapped}**");
+        }
+        out.push_str(&wrapped);
+        cursor = span.end;
+    }
+
+    for &c in &chars[cursor..] {
+        out.push(c);
+    }
+    out
+}
+
+/// Exports a note to plain text (`Title\n\nBody`).
+pub fn rich_doc_to_plain_text(title: &str, doc: &RichDoc) -> String {
+    let mut out = String::new();
+    if !title.trim().is_empty() {
+        out.push_str(title.trim());
+        out.push_str("\n\n");
+    }
+    for (idx, block) in doc.blocks.iter().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        if block.block_type == BlockType::Checklist {
+            let mark = if block.checked.unwrap_or(false) {
+                "[x] "
+            } else {
+                "[ ] "
+            };
+            out.push_str(mark);
+        }
+        out.push_str(&block.text);
+    }
+    out.push('\n');
+    out
+}
+
+/// Parses Markdown (or plain text) into `(title, RichDoc)`.
+pub fn markdown_to_rich_doc(raw: &str) -> (String, RichDoc) {
+    let mut lines = raw.lines().peekable();
+    let mut title = String::new();
+
+    // Optional YAML frontmatter skip
+    if lines.peek().is_some_and(|l| l.trim() == "---") {
+        lines.next();
+        for l in lines.by_ref() {
+            if l.trim() == "---" {
+                break;
+            }
+            if let Some(rest) = l.strip_prefix("title:") {
+                let t = rest.trim().trim_matches('"');
+                if !t.is_empty() {
+                    title = t.to_string();
+                }
+            }
+        }
+    }
+
+    let mut blocks = Vec::new();
+    let mut in_code_block = false;
+    let mut code_lines = Vec::new();
+
+    for line in lines {
+        if line.trim_start().starts_with("```") {
+            if in_code_block {
+                blocks.push(Block {
+                    block_type: BlockType::Code,
+                    level: None,
+                    checked: None,
+                    indent: 0,
+                    text: code_lines.join("\n"),
+                    spans: Vec::new(),
+                });
+                code_lines.clear();
+                in_code_block = false;
+            } else {
+                in_code_block = true;
+            }
+            continue;
+        }
+        if in_code_block {
+            code_lines.push(line.to_string());
+            continue;
+        }
+
+        let leading_spaces = line.len() - line.trim_start_matches(' ').len();
+        let indent = (leading_spaces / 2).min(4) as u8;
+        let trimmed = line.trim_start();
+
+        if let Some(rest) = trimmed.strip_prefix("### ") {
+            let (text, spans) = parse_inline_markdown(rest);
+            blocks.push(Block {
+                block_type: BlockType::Heading,
+                level: Some(3),
+                checked: None,
+                indent,
+                text,
+                spans,
+            });
+        } else if let Some(rest) = trimmed.strip_prefix("## ") {
+            let (text, spans) = parse_inline_markdown(rest);
+            blocks.push(Block {
+                block_type: BlockType::Heading,
+                level: Some(2),
+                checked: None,
+                indent,
+                text,
+                spans,
+            });
+        } else if let Some(rest) = trimmed.strip_prefix("# ") {
+            if title.is_empty() && blocks.is_empty() {
+                title = rest.trim().to_string();
+                continue;
+            }
+            let (text, spans) = parse_inline_markdown(rest);
+            blocks.push(Block {
+                block_type: BlockType::Heading,
+                level: Some(1),
+                checked: None,
+                indent,
+                text,
+                spans,
+            });
+        } else if let Some(rest) = trimmed
+            .strip_prefix("- [x] ")
+            .or_else(|| trimmed.strip_prefix("- [X] "))
+        {
+            let (text, spans) = parse_inline_markdown(rest);
+            blocks.push(Block {
+                block_type: BlockType::Checklist,
+                level: None,
+                checked: Some(true),
+                indent,
+                text,
+                spans,
+            });
+        } else if let Some(rest) = trimmed.strip_prefix("- [ ] ") {
+            let (text, spans) = parse_inline_markdown(rest);
+            blocks.push(Block {
+                block_type: BlockType::Checklist,
+                level: None,
+                checked: Some(false),
+                indent,
+                text,
+                spans,
+            });
+        } else if let Some(rest) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+        {
+            let (text, spans) = parse_inline_markdown(rest);
+            blocks.push(Block {
+                block_type: BlockType::Bullet,
+                level: None,
+                checked: None,
+                indent,
+                text,
+                spans,
+            });
+        } else if let Some(dot) = trimmed.find(". ") {
+            if dot > 0 && trimmed[..dot].chars().all(|c| c.is_ascii_digit()) {
+                let (text, spans) = parse_inline_markdown(&trimmed[dot + 2..]);
+                blocks.push(Block {
+                    block_type: BlockType::Ordered,
+                    level: None,
+                    checked: None,
+                    indent,
+                    text,
+                    spans,
+                });
+            } else {
+                let (text, spans) = parse_inline_markdown(trimmed);
+                blocks.push(Block {
+                    block_type: BlockType::Paragraph,
+                    level: None,
+                    checked: None,
+                    indent,
+                    text,
+                    spans,
+                });
+            }
+        } else {
+            let (text, spans) = parse_inline_markdown(trimmed);
+            blocks.push(Block {
+                block_type: BlockType::Paragraph,
+                level: None,
+                checked: None,
+                indent,
+                text,
+                spans,
+            });
+        }
+    }
+
+    // Trim leading empty paragraph created right after `# Title\n\n`
+    if blocks.first().is_some_and(|b| {
+        b.block_type == BlockType::Paragraph && b.text.is_empty() && blocks.len() > 1
+    }) {
+        blocks.remove(0);
+    }
+
+    let doc = if blocks.is_empty() {
+        RichDoc::empty()
+    } else {
+        RichDoc {
+            version: RICH_DOC_VERSION,
+            blocks,
+        }
+    };
+    (title, doc)
+}
+
+fn parse_inline_markdown(input: &str) -> (String, Vec<Span>) {
+    let mut text = String::new();
+    let mut spans = Vec::new();
+    let mut rest = input;
+
+    while !rest.is_empty() {
+        let matched = if let Some(after) = rest.strip_prefix("**") {
+            after.find("**").map(|end| ("**", Mark::Bold, end))
+        } else if let Some(after) = rest.strip_prefix("~~") {
+            after.find("~~").map(|end| ("~~", Mark::Strikethrough, end))
+        } else if let Some(after) = rest.strip_prefix('*') {
+            after.find('*').map(|end| ("*", Mark::Italic, end))
+        } else if let Some(after) = rest.strip_prefix('`') {
+            after.find('`').map(|end| ("`", Mark::Code, end))
+        } else {
+            None
+        };
+
+        if let Some((delim, mark, end_byte)) = matched {
+            let inner = &rest[delim.len()..delim.len() + end_byte];
+            let start_char = char_len(&text);
+            text.push_str(inner);
+            let end_char = char_len(&text);
+            if start_char < end_char {
+                spans.push(Span {
+                    start: start_char,
+                    end: end_char,
+                    marks: vec![mark],
+                    fg: None,
+                    bg: None,
+                });
+            }
+            rest = &rest[delim.len() + end_byte + delim.len()..];
+        } else {
+            let ch = rest.chars().next().expect("non-empty");
+            text.push(ch);
+            rest = &rest[ch.len_utf8()..];
+        }
+    }
+
+    (text, spans)
+}
+
+fn sanitize_filename(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            _ => c,
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "Untitled".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Bulk-exports all non-trashed notes into a `.zip` archive of Markdown files
+/// organized by folder name, with YAML frontmatter.
+pub fn export_notes_to_zip(
+    dest_zip: &Path,
+    notes: &[Note],
+    folders: &[Folder],
+) -> Result<usize, CoreError> {
+    let folder_map: HashMap<i64, String> = folders
+        .iter()
+        .map(|f| (f.id, sanitize_filename(&f.name)))
+        .collect();
+
+    let file = std::fs::File::create(dest_zip).map_err(|e| CoreError::Json(e.to_string()))?;
+    let mut zip = ZipWriter::new(file);
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+
+    let mut used_paths: HashMap<String, usize> = HashMap::new();
+    let mut exported = 0usize;
+
+    for note in notes.iter().filter(|n| !n.is_trashed) {
+        let doc = RichDoc::from_json(&note.body_json)
+            .unwrap_or_else(|_| RichDoc::from_plain_text(&note.plain_text));
+        let folder_seg = note
+            .folder_id
+            .and_then(|fid| folder_map.get(&fid))
+            .map(String::as_str)
+            .unwrap_or("Unfiled");
+
+        let base_name = sanitize_filename(&note.title);
+        let candidate = format!("{folder_seg}/{base_name}.md");
+        let count = used_paths.entry(candidate.clone()).or_insert(0);
+        *count += 1;
+        let final_path = if *count == 1 {
+            candidate
+        } else {
+            format!("{folder_seg}/{base_name}-{}.md", *count)
+        };
+
+        let mut content = format!(
+            "---\ntitle: \"{}\"\nuuid: {}\npinned: {}\ncreated_at: {}\nupdated_at: {}\n---\n\n",
+            note.title.replace('"', "\\\""),
+            note.uuid,
+            note.is_pinned,
+            note.created_at,
+            note.updated_at
+        );
+        content.push_str(&rich_doc_to_markdown("", &doc));
+
+        zip.start_file(&final_path, options)
+            .map_err(|e| CoreError::Json(e.to_string()))?;
+        zip.write_all(content.as_bytes())
+            .map_err(|e| CoreError::Json(e.to_string()))?;
+        exported += 1;
+    }
+
+    zip.finish().map_err(|e| CoreError::Json(e.to_string()))?;
+    Ok(exported)
+}

@@ -1,0 +1,249 @@
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gtk4::prelude::*;
+use libadwaita as adw;
+use notes_core::BackupPolicy;
+use notes_db::{BackupTier, DbHandle};
+
+/// Loads `BackupPolicy` from `app_settings`, falling back to defaults.
+pub fn load_backup_policy(db: &DbHandle) -> BackupPolicy {
+    db.get_setting("backup_policy")
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str::<BackupPolicy>(&s).ok())
+        .unwrap_or_default()
+}
+
+/// Persists `BackupPolicy` into `app_settings`.
+pub fn save_backup_policy(db: &DbHandle, policy: &BackupPolicy) {
+    if let Ok(json) = serde_json::to_string(policy) {
+        let _ = db.set_setting("backup_policy", json);
+    }
+}
+
+/// Builds the **Backups & Safety** `PreferencesPage` inside `AdwPreferencesDialog`.
+pub fn build_backups_preferences_page(
+    parent_win: &gtk4::Window,
+    db: DbHandle,
+    on_restored: Rc<dyn Fn()>,
+) -> adw::PreferencesPage {
+    let page = adw::PreferencesPage::builder()
+        .title("Backups & Safety")
+        .icon_name("document-save-symbolic")
+        .build();
+
+    let policy = Rc::new(RefCell::new(load_backup_policy(&db)));
+
+    // --- Automated Backup Policy Group ---
+    let policy_group = adw::PreferencesGroup::builder()
+        .title("Automated Hot Backups")
+        .description("Dirty-aware SQLite Online Backups + daily VACUUM INTO compaction")
+        .build();
+
+    let enabled_row = adw::SwitchRow::builder()
+        .title("Enable Automated Backups")
+        .active(policy.borrow().auto_backup_enabled)
+        .build();
+    {
+        let p = policy.clone();
+        let db_c = db.clone();
+        enabled_row.connect_active_notify(move |r| {
+            p.borrow_mut().auto_backup_enabled = r.is_active();
+            save_backup_policy(&db_c, &p.borrow());
+        });
+    }
+    policy_group.add(&enabled_row);
+
+    let interval_row = adw::SpinRow::with_range(5.0, 240.0, 5.0);
+    interval_row.set_title("Interval (minutes)");
+    interval_row.set_value(f64::from(policy.borrow().interval_minutes));
+    {
+        let p = policy.clone();
+        let db_c = db.clone();
+        interval_row.connect_value_notify(move |r| {
+            p.borrow_mut().interval_minutes = r.value() as u32;
+            save_backup_policy(&db_c, &p.borrow());
+        });
+    }
+    policy_group.add(&interval_row);
+
+    let keep_int_row = adw::SpinRow::with_range(1.0, 48.0, 1.0);
+    keep_int_row.set_title("Keep Interval Snapshots");
+    keep_int_row.set_value(policy.borrow().keep_interval as f64);
+    {
+        let p = policy.clone();
+        let db_c = db.clone();
+        keep_int_row.connect_value_notify(move |r| {
+            p.borrow_mut().keep_interval = r.value() as usize;
+            save_backup_policy(&db_c, &p.borrow());
+        });
+    }
+    policy_group.add(&keep_int_row);
+
+    let keep_daily_row = adw::SpinRow::with_range(1.0, 30.0, 1.0);
+    keep_daily_row.set_title("Keep Daily Snapshots");
+    keep_daily_row.set_value(policy.borrow().keep_daily as f64);
+    {
+        let p = policy.clone();
+        let db_c = db.clone();
+        keep_daily_row.connect_value_notify(move |r| {
+            p.borrow_mut().keep_daily = r.value() as usize;
+            save_backup_policy(&db_c, &p.borrow());
+        });
+    }
+    policy_group.add(&keep_daily_row);
+
+    // Custom Backup Folder via native FileDialog portal
+    let dir_subtitle = policy
+        .borrow()
+        .backup_dir
+        .clone()
+        .unwrap_or_else(|| "Default ($XDG_DATA_HOME/quicknotes/backups)".to_string());
+    let dir_row = adw::ActionRow::builder()
+        .title("Backup Directory")
+        .subtitle(&dir_subtitle)
+        .build();
+    let choose_dir_btn = gtk4::Button::builder()
+        .label("Choose…")
+        .valign(gtk4::Align::Center)
+        .build();
+    dir_row.add_suffix(&choose_dir_btn);
+    {
+        let win = parent_win.clone();
+        let p = policy.clone();
+        let db_c = db.clone();
+        let dir_row_c = dir_row.clone();
+        choose_dir_btn.connect_clicked(move |_| {
+            let dialog = gtk4::FileDialog::builder()
+                .title("Select Backup Directory")
+                .build();
+            let p2 = p.clone();
+            let db2 = db_c.clone();
+            let row2 = dir_row_c.clone();
+            dialog.select_folder(Some(&win), None::<&gtk4::gio::Cancellable>, move |res| {
+                if let Ok(file) = res {
+                    if let Some(path) = file.path() {
+                        let s = path.to_string_lossy().to_string();
+                        row2.set_subtitle(&s);
+                        p2.borrow_mut().backup_dir = Some(s);
+                        save_backup_policy(&db2, &p2.borrow());
+                    }
+                }
+            });
+        });
+    }
+    policy_group.add(&dir_row);
+
+    page.add(&policy_group);
+
+    // --- Backup History & One-Click Restore Group ---
+    let history_group = adw::PreferencesGroup::builder()
+        .title("Verified Backup History")
+        .description("Every snapshot is verified with integrity_check and foreign_key_check")
+        .build();
+
+    let backup_now_btn = gtk4::Button::builder()
+        .label("Backup Now")
+        .css_classes(["suggested-action"])
+        .valign(gtk4::Align::Center)
+        .build();
+    history_group.set_header_suffix(Some(&backup_now_btn));
+
+    let rows_holder: Rc<RefCell<Vec<adw::ActionRow>>> = Rc::new(RefCell::new(Vec::new()));
+
+    let refresh_history: Rc<dyn Fn()> = {
+        let history_group = history_group.clone();
+        let rows_holder = rows_holder.clone();
+        let db = db.clone();
+        let policy = policy.clone();
+        let parent_win = parent_win.clone();
+        let on_restored = on_restored.clone();
+
+        Rc::new(move || {
+            for old in rows_holder.borrow_mut().drain(..) {
+                history_group.remove(&old);
+            }
+            let custom_dir = policy.borrow().backup_dir.as_ref().map(PathBuf::from);
+            let entries = db.list_backups(custom_dir).unwrap_or_default();
+
+            if entries.is_empty() {
+                let empty_row = adw::ActionRow::builder()
+                    .title("No backups yet")
+                    .subtitle("Click \"Backup Now\" to create your first verified snapshot.")
+                    .build();
+                history_group.add(&empty_row);
+                rows_holder.borrow_mut().push(empty_row);
+                return;
+            }
+
+            for entry in entries {
+                let tier_lbl = match entry.tier {
+                    BackupTier::Interval => "Interval",
+                    BackupTier::Daily => "Daily",
+                    BackupTier::Weekly => "Weekly",
+                };
+                let name = entry
+                    .path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("backup.db");
+                let size_kb = (entry.size_bytes as f64) / 1024.0;
+                let row = adw::ActionRow::builder()
+                    .title(name)
+                    .subtitle(&format!("{tier_lbl} • {size_kb:.1} KiB • Verified"))
+                    .build();
+
+                let restore_btn = gtk4::Button::builder()
+                    .label("Restore")
+                    .valign(gtk4::Align::Center)
+                    .build();
+                let db_r = db.clone();
+                let win_r = parent_win.clone();
+                let path_r = entry.path.clone();
+                let on_res = on_restored.clone();
+                restore_btn.connect_clicked(move |_| {
+                    let confirm = adw::AlertDialog::builder()
+                        .heading("Restore Backup?")
+                        .body("Your current database (including WAL) will be safely archived to pre-restore-* before restoring this snapshot.")
+                        .build();
+                    confirm.add_response("cancel", "Cancel");
+                    confirm.add_response("restore", "Restore");
+                    confirm.set_response_appearance("restore", adw::ResponseAppearance::Destructive);
+                    confirm.set_default_response(Some("cancel"));
+
+                    let db_exec = db_r.clone();
+                    let p_exec = path_r.clone();
+                    let on_res2 = on_res.clone();
+                    confirm.connect_response(None, move |_, resp| {
+                        if resp == "restore" && db_exec.restore_from_backup(&p_exec).is_ok() {
+                            on_res2();
+                        }
+                    });
+                    confirm.present(Some(&win_r));
+                });
+                row.add_suffix(&restore_btn);
+                history_group.add(&row);
+                rows_holder.borrow_mut().push(row);
+            }
+        })
+    };
+
+    refresh_history();
+
+    {
+        let db_b = db.clone();
+        let p_b = policy.clone();
+        let ref_b = refresh_history.clone();
+        backup_now_btn.connect_clicked(move |_| {
+            let pol = p_b.borrow().clone();
+            let _ = db_b.backup_interval_now(pol);
+            ref_b();
+        });
+    }
+
+    page.add(&history_group);
+    page
+}

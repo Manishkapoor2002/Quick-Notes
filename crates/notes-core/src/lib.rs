@@ -1,10 +1,14 @@
 pub mod error;
+pub mod export;
 pub mod fts;
 pub mod models;
 pub mod rich_doc;
 pub mod utf8;
 
 pub use error::CoreError;
+pub use export::{
+    export_notes_to_zip, markdown_to_rich_doc, rich_doc_to_markdown, rich_doc_to_plain_text,
+};
 pub use fts::sanitize_fts5_query;
 pub use models::{
     AppTheme, BackupPolicy, Folder, NewNote, Note, NoteFilter, NoteStyle, SearchHit, Tag,
