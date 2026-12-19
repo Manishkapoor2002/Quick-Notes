@@ -1,0 +1,891 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use adw::prelude::*;
+use chrono::{Local, TimeZone};
+use gtk4::gdk;
+use gtk4::glib;
+use gtk4::prelude::*;
+use libadwaita as adw;
+use notes_core::{AppTheme, BackupPolicy, NewNote, Note, NoteFilter, RichDoc};
+use notes_db::DbHandle;
+
+use crate::dialogs::{show_add_tag_dialog, show_empty_trash_dialog, show_new_folder_dialog};
+
+struct NoteRowItem {
+    id: i64,
+    title: String,
+    preview: String,
+    updated_at: i64,
+    is_pinned: bool,
+    bg_color: Option<String>,
+}
+
+struct HubState {
+    db: DbHandle,
+    filter: NoteFilter,
+    selected_note_id: Option<i64>,
+    is_loading_note: bool,
+    dirty_note: Option<(i64, String, RichDoc)>,
+    debounce_source: Option<glib::SourceId>,
+}
+
+#[derive(Clone)]
+struct HubWidgets {
+    window: adw::ApplicationWindow,
+    sidebar_list: gtk4::ListBox,
+    folders_list: gtk4::ListBox,
+    tags_list: gtk4::ListBox,
+    new_folder_btn: gtk4::Button,
+    new_note_btn: gtk4::Button,
+    search_entry: gtk4::SearchEntry,
+    notes_list: gtk4::ListBox,
+    empty_trash_btn: gtk4::Button,
+    editor_stack: gtk4::Stack,
+    title_entry: gtk4::Entry,
+    text_view: gtk4::TextView,
+    pin_btn: gtk4::ToggleButton,
+    trash_btn: gtk4::Button,
+    restore_btn: gtk4::Button,
+    delete_perm_btn: gtk4::Button,
+    add_tag_btn: gtk4::Button,
+    tags_wrap: gtk4::Box,
+    theme_btn: gtk4::Button,
+}
+
+pub fn build_main_hub(app: &adw::Application, db: DbHandle) -> adw::ApplicationWindow {
+    let window = adw::ApplicationWindow::builder()
+        .application(app)
+        .title("Quick Notes")
+        .default_width(1120)
+        .default_height(720)
+        .width_request(680)
+        .height_request(460)
+        .build();
+
+    // --- Left Sidebar ---
+    let sidebar_header = adw::HeaderBar::new();
+    let new_folder_btn = gtk4::Button::builder()
+        .icon_name("folder-new-symbolic")
+        .tooltip_text("New Folder")
+        .build();
+    sidebar_header.pack_end(&new_folder_btn);
+
+    let sidebar_list = gtk4::ListBox::builder()
+        .selection_mode(gtk4::SelectionMode::Single)
+        .css_classes(["navigation-sidebar"])
+        .build();
+    for (label, icon) in [
+        ("All Notes", "document-edit-symbolic"),
+        ("Pinned", "view-pin-symbolic"),
+        ("Checklists", "checkbox-checked-symbolic"),
+        ("Trash", "user-trash-symbolic"),
+    ] {
+        let row = adw::ActionRow::builder().title(label).build();
+        row.add_prefix(&gtk4::Image::from_icon_name(icon));
+        sidebar_list.append(&row);
+    }
+    if let Some(first) = sidebar_list.row_at_index(0) {
+        sidebar_list.select_row(Some(&first));
+    }
+
+    let folders_label = gtk4::Label::builder()
+        .label("FOLDERS")
+        .xalign(0.0)
+        .css_classes(["sidebar-section-label"])
+        .build();
+    let folders_list = gtk4::ListBox::builder()
+        .selection_mode(gtk4::SelectionMode::Single)
+        .css_classes(["navigation-sidebar"])
+        .build();
+
+    let tags_label = gtk4::Label::builder()
+        .label("TAGS")
+        .xalign(0.0)
+        .css_classes(["sidebar-section-label"])
+        .build();
+    let tags_list = gtk4::ListBox::builder()
+        .selection_mode(gtk4::SelectionMode::Single)
+        .css_classes(["navigation-sidebar"])
+        .build();
+
+    let sidebar_scroll_box = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+    sidebar_scroll_box.append(&sidebar_list);
+    sidebar_scroll_box.append(&folders_label);
+    sidebar_scroll_box.append(&folders_list);
+    sidebar_scroll_box.append(&tags_label);
+    sidebar_scroll_box.append(&tags_list);
+
+    let sidebar_scroll = gtk4::ScrolledWindow::builder()
+        .vexpand(true)
+        .child(&sidebar_scroll_box)
+        .build();
+
+    let sidebar_toolbar = adw::ToolbarView::new();
+    sidebar_toolbar.add_top_bar(&sidebar_header);
+    sidebar_toolbar.set_content(Some(&sidebar_scroll));
+    let sidebar_page = adw::NavigationPage::builder()
+        .title("Quick Notes")
+        .child(&sidebar_toolbar)
+        .build();
+
+    // --- Middle Column (Note List) ---
+    let list_header = adw::HeaderBar::new();
+    let new_note_btn = gtk4::Button::builder()
+        .icon_name("list-add-symbolic")
+        .tooltip_text("New Note (Ctrl+N)")
+        .css_classes(["suggested-action"])
+        .build();
+    let theme_btn = gtk4::Button::builder()
+        .icon_name("weather-clear-night-symbolic")
+        .tooltip_text("Cycle Theme (System / Light / Dark)")
+        .build();
+    let empty_trash_btn = gtk4::Button::builder()
+        .label("Empty")
+        .tooltip_text("Empty Trash")
+        .css_classes(["destructive-action"])
+        .visible(false)
+        .build();
+    list_header.pack_start(&new_note_btn);
+    list_header.pack_end(&theme_btn);
+    list_header.pack_end(&empty_trash_btn);
+
+    let search_entry = gtk4::SearchEntry::builder()
+        .placeholder_text("Search notes… (Ctrl+F)")
+        .margin_start(10)
+        .margin_end(10)
+        .margin_top(6)
+        .margin_bottom(6)
+        .build();
+
+    let notes_list = gtk4::ListBox::builder()
+        .selection_mode(gtk4::SelectionMode::Single)
+        .css_classes(["navigation-sidebar"])
+        .build();
+    let notes_scroll = gtk4::ScrolledWindow::builder()
+        .vexpand(true)
+        .child(&notes_list)
+        .build();
+
+    let list_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    list_box.append(&search_entry);
+    list_box.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+    list_box.append(&notes_scroll);
+
+    let list_pane_wrap = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    list_pane_wrap.set_width_request(280);
+    list_pane_wrap.append(&list_header);
+    list_pane_wrap.append(&list_box);
+
+    // --- Right Pane (Editor) ---
+    let editor_header = adw::HeaderBar::new();
+    let pin_btn = gtk4::ToggleButton::builder()
+        .icon_name("view-pin-symbolic")
+        .tooltip_text("Pin Note")
+        .build();
+    let add_tag_btn = gtk4::Button::builder()
+        .icon_name("tag-new-symbolic")
+        .tooltip_text("Add Tag")
+        .build();
+    let trash_btn = gtk4::Button::builder()
+        .icon_name("user-trash-symbolic")
+        .tooltip_text("Move to Trash")
+        .build();
+    let restore_btn = gtk4::Button::builder()
+        .icon_name("edit-undo-symbolic")
+        .tooltip_text("Restore from Trash")
+        .visible(false)
+        .build();
+    let delete_perm_btn = gtk4::Button::builder()
+        .icon_name("edit-delete-symbolic")
+        .tooltip_text("Delete Permanently")
+        .css_classes(["destructive-action"])
+        .visible(false)
+        .build();
+
+    editor_header.pack_start(&pin_btn);
+    editor_header.pack_start(&add_tag_btn);
+    editor_header.pack_end(&trash_btn);
+    editor_header.pack_end(&delete_perm_btn);
+    editor_header.pack_end(&restore_btn);
+
+    let title_entry = gtk4::Entry::builder()
+        .placeholder_text("Note title…")
+        .css_classes(["note-title-entry"])
+        .margin_start(14)
+        .margin_end(14)
+        .margin_top(10)
+        .build();
+
+    let tags_wrap = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(6)
+        .margin_start(16)
+        .margin_end(16)
+        .margin_bottom(6)
+        .build();
+
+    let text_view = gtk4::TextView::builder()
+        .wrap_mode(gtk4::WrapMode::WordChar)
+        .vexpand(true)
+        .hexpand(true)
+        .css_classes(["note-editor-view"])
+        .build();
+    text_view.buffer().set_enable_undo(true);
+
+    let editor_scroll = gtk4::ScrolledWindow::builder()
+        .vexpand(true)
+        .child(&text_view)
+        .build();
+
+    let editor_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    editor_vbox.append(&title_entry);
+    editor_vbox.append(&tags_wrap);
+    editor_vbox.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+    editor_vbox.append(&editor_scroll);
+
+    let empty_status = adw::StatusPage::builder()
+        .icon_name("document-edit-symbolic")
+        .title("No Note Selected")
+        .description("Select a note or press Ctrl+N to create one.")
+        .build();
+
+    let editor_stack = gtk4::Stack::new();
+    editor_stack.add_named(&empty_status, Some("empty"));
+    editor_stack.add_named(&editor_vbox, Some("editor"));
+    editor_stack.set_visible_child_name("empty");
+
+    let editor_toolbar = adw::ToolbarView::new();
+    editor_toolbar.add_top_bar(&editor_header);
+    editor_toolbar.set_content(Some(&editor_stack));
+
+    // Combine Middle List + Right Editor in a Paned inside the SplitView content page
+    let content_paned = gtk4::Paned::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .start_child(&list_pane_wrap)
+        .end_child(&editor_toolbar)
+        .shrink_start_child(false)
+        .shrink_end_child(false)
+        .position(300)
+        .build();
+
+    let content_page = adw::NavigationPage::builder()
+        .title("Notes")
+        .child(&content_paned)
+        .build();
+
+    let split_view = adw::NavigationSplitView::builder()
+        .sidebar(&sidebar_page)
+        .content(&content_page)
+        .min_sidebar_width(210.0)
+        .max_sidebar_width(280.0)
+        .build();
+
+    window.set_content(Some(&split_view));
+
+    let state = Rc::new(RefCell::new(HubState {
+        db,
+        filter: NoteFilter::All,
+        selected_note_id: None,
+        is_loading_note: false,
+        dirty_note: None,
+        debounce_source: None,
+    }));
+
+    let widgets = HubWidgets {
+        window: window.clone(),
+        sidebar_list,
+        folders_list,
+        tags_list,
+        new_folder_btn,
+        new_note_btn,
+        search_entry,
+        notes_list,
+        empty_trash_btn,
+        editor_stack,
+        title_entry,
+        text_view,
+        pin_btn,
+        trash_btn,
+        restore_btn,
+        delete_perm_btn,
+        add_tag_btn,
+        tags_wrap,
+        theme_btn,
+    };
+
+    wire_signals(&state, &widgets);
+    refresh_folders(&state, &widgets);
+    refresh_tags(&state, &widgets);
+    refresh_notes_list(&state, &widgets);
+
+    window
+}
+
+fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
+    // Smart views selection
+    {
+        let state = state.clone();
+        let wc = w.clone();
+        w.sidebar_list.connect_row_selected(move |_, row| {
+            let Some(row) = row else { return };
+            wc.folders_list.unselect_all();
+            wc.tags_list.unselect_all();
+            let filter = match row.index() {
+                0 => NoteFilter::All,
+                1 => NoteFilter::Pinned,
+                2 => NoteFilter::Checklists,
+                _ => NoteFilter::Trash,
+            };
+            flush_dirty_now(&state);
+            state.borrow_mut().filter = filter;
+            wc.empty_trash_btn
+                .set_visible(matches!(filter, NoteFilter::Trash));
+            refresh_notes_list(&state, &wc);
+        });
+    }
+
+    // Folder selection
+    {
+        let state = state.clone();
+        let wc = w.clone();
+        w.folders_list.connect_row_selected(move |_, row| {
+            let Some(row) = row else { return };
+            wc.sidebar_list.unselect_all();
+            wc.tags_list.unselect_all();
+            if let Ok(folder_id) = row.widget_name().parse::<i64>() {
+                flush_dirty_now(&state);
+                state.borrow_mut().filter = NoteFilter::Folder(folder_id);
+                wc.empty_trash_btn.set_visible(false);
+                refresh_notes_list(&state, &wc);
+            }
+        });
+    }
+
+    // Tag selection
+    {
+        let state = state.clone();
+        let wc = w.clone();
+        w.tags_list.connect_row_selected(move |_, row| {
+            let Some(row) = row else { return };
+            wc.sidebar_list.unselect_all();
+            wc.folders_list.unselect_all();
+            if let Ok(tag_id) = row.widget_name().parse::<i64>() {
+                flush_dirty_now(&state);
+                state.borrow_mut().filter = NoteFilter::Tag(tag_id);
+                wc.empty_trash_btn.set_visible(false);
+                refresh_notes_list(&state, &wc);
+            }
+        });
+    }
+
+    // Folder creation
+    {
+        let state = state.clone();
+        let wc = w.clone();
+        let win = w.window.clone();
+        w.new_folder_btn.connect_clicked(move |_| {
+            let state = state.clone();
+            let wc = wc.clone();
+            show_new_folder_dialog(&win, move |name| {
+                let db = state.borrow().db.clone();
+                if db.create_folder(name, None).is_ok() {
+                    refresh_folders(&state, &wc);
+                }
+            });
+        });
+    }
+
+    // Search entry (live FTS5)
+    {
+        let state = state.clone();
+        let wc = w.clone();
+        w.search_entry.connect_search_changed(move |_| {
+            refresh_notes_list(&state, &wc);
+        });
+    }
+
+    // New Note button
+    {
+        let state = state.clone();
+        let wc = w.clone();
+        w.new_note_btn.connect_clicked(move |_| {
+            create_and_select_note(&state, &wc);
+        });
+    }
+
+    // Note selection in list
+    {
+        let state = state.clone();
+        let wc = w.clone();
+        w.notes_list.connect_row_selected(move |_, row| {
+            flush_dirty_now(&state);
+            let Some(row) = row else {
+                state.borrow_mut().selected_note_id = None;
+                wc.editor_stack.set_visible_child_name("empty");
+                return;
+            };
+            let note_id = row.widget_name().parse::<i64>().ok();
+            if let Some(id) = note_id {
+                load_note_into_editor(&state, &wc, id);
+            }
+        });
+    }
+
+    // Title & body debounced autosave (400 ms)
+    {
+        let state = state.clone();
+        let wc = w.clone();
+        w.title_entry.connect_changed(move |_| {
+            schedule_debounced_save(&state, &wc);
+        });
+    }
+    {
+        let state = state.clone();
+        let wc = w.clone();
+        w.text_view.buffer().connect_changed(move |_| {
+            schedule_debounced_save(&state, &wc);
+        });
+    }
+
+    // Pin toggle
+    {
+        let state = state.clone();
+        let wc = w.clone();
+        w.pin_btn.connect_toggled(move |btn| {
+            let (db, note_id, is_loading) = {
+                let s = state.borrow();
+                (s.db.clone(), s.selected_note_id, s.is_loading_note)
+            };
+            if is_loading {
+                return;
+            }
+            if let Some(id) = note_id {
+                let _ = db.set_note_pinned(id, btn.is_active());
+                refresh_notes_list(&state, &wc);
+            }
+        });
+    }
+
+    // Trash / Restore / Delete Permanently / Empty Trash
+    {
+        let state = state.clone();
+        let wc = w.clone();
+        w.trash_btn.connect_clicked(move |_| {
+            let (db, note_id) = {
+                let s = state.borrow();
+                (s.db.clone(), s.selected_note_id)
+            };
+            if let Some(id) = note_id {
+                flush_dirty_now(&state);
+                let _ = db.set_note_trashed(id, true);
+                state.borrow_mut().selected_note_id = None;
+                wc.editor_stack.set_visible_child_name("empty");
+                refresh_notes_list(&state, &wc);
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let wc = w.clone();
+        w.restore_btn.connect_clicked(move |_| {
+            let (db, note_id) = {
+                let s = state.borrow();
+                (s.db.clone(), s.selected_note_id)
+            };
+            if let Some(id) = note_id {
+                let _ = db.set_note_trashed(id, false);
+                state.borrow_mut().selected_note_id = None;
+                wc.editor_stack.set_visible_child_name("empty");
+                refresh_notes_list(&state, &wc);
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let wc = w.clone();
+        w.delete_perm_btn.connect_clicked(move |_| {
+            let (db, note_id) = {
+                let s = state.borrow();
+                (s.db.clone(), s.selected_note_id)
+            };
+            if let Some(id) = note_id {
+                let _ = db.delete_note_permanently(id);
+                state.borrow_mut().selected_note_id = None;
+                wc.editor_stack.set_visible_child_name("empty");
+                refresh_notes_list(&state, &wc);
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let wc = w.clone();
+        let win = w.window.clone();
+        w.empty_trash_btn.connect_clicked(move |_| {
+            let state = state.clone();
+            let wc = wc.clone();
+            show_empty_trash_dialog(&win, move || {
+                let db = state.borrow().db.clone();
+                let _ = db.empty_trash();
+                state.borrow_mut().selected_note_id = None;
+                wc.editor_stack.set_visible_child_name("empty");
+                refresh_notes_list(&state, &wc);
+            });
+        });
+    }
+
+    // Add tag
+    {
+        let state = state.clone();
+        let wc = w.clone();
+        let win = w.window.clone();
+        w.add_tag_btn.connect_clicked(move |_| {
+            let Some(note_id) = state.borrow().selected_note_id else {
+                return;
+            };
+            let state = state.clone();
+            let wc = wc.clone();
+            show_add_tag_dialog(&win, move |tag_name| {
+                let db = state.borrow().db.clone();
+                if db.add_tag_to_note(note_id, tag_name).is_ok() {
+                    refresh_tags(&state, &wc);
+                    refresh_note_tags(&state, &wc, note_id);
+                }
+            });
+        });
+    }
+
+    // Theme cycler
+    {
+        let state = state.clone();
+        w.theme_btn.connect_clicked(move |_| {
+            let mgr = adw::StyleManager::default();
+            let (next_scheme, next_theme) = match mgr.color_scheme() {
+                adw::ColorScheme::Default | adw::ColorScheme::PreferLight => {
+                    (adw::ColorScheme::ForceLight, AppTheme::Light)
+                }
+                adw::ColorScheme::ForceLight => (adw::ColorScheme::ForceDark, AppTheme::Dark),
+                _ => (adw::ColorScheme::Default, AppTheme::System),
+            };
+            mgr.set_color_scheme(next_scheme);
+            let db = state.borrow().db.clone();
+            let _ = db.set_setting("app_theme", serde_json::to_string(&next_theme).unwrap_or_default());
+        });
+    }
+
+    // Keyboard shortcuts (Ctrl+N, Ctrl+F)
+    {
+        let state = state.clone();
+        let wc = w.clone();
+        let key_ctrl = gtk4::EventControllerKey::new();
+        key_ctrl.connect_key_pressed(move |_, key, _, mods| {
+            if mods.contains(gdk::ModifierType::CONTROL_MASK) {
+                match key {
+                    gdk::Key::n | gdk::Key::N => {
+                        create_and_select_note(&state, &wc);
+                        return glib::Propagation::Stop;
+                    }
+                    gdk::Key::f | gdk::Key::F => {
+                        wc.search_entry.grab_focus();
+                        return glib::Propagation::Stop;
+                    }
+                    _ => {}
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        w.window.add_controller(key_ctrl);
+    }
+
+    // Clean shutdown flush + dirty-aware backup
+    {
+        let state = state.clone();
+        w.window.connect_close_request(move |_| {
+            flush_dirty_now(&state);
+            let db = state.borrow().db.clone();
+            let _ = db.backup_interval_if_dirty(BackupPolicy::default());
+            glib::Propagation::Proceed
+        });
+    }
+}
+
+fn create_and_select_note(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
+    flush_dirty_now(state);
+    let (db, folder_id) = {
+        let s = state.borrow();
+        let f = match s.filter {
+            NoteFilter::Folder(id) => Some(id),
+            _ => None,
+        };
+        (s.db.clone(), f)
+    };
+    if let Ok(note) = db.create_note(NewNote {
+        folder_id,
+        ..Default::default()
+    }) {
+        if matches!(state.borrow().filter, NoteFilter::Trash) {
+            state.borrow_mut().filter = NoteFilter::All;
+        }
+        refresh_notes_list(state, w);
+        load_note_into_editor(state, w, note.id);
+        w.title_entry.grab_focus();
+    }
+}
+
+fn load_note_into_editor(state: &Rc<RefCell<HubState>>, w: &HubWidgets, note_id: i64) {
+    let db = state.borrow().db.clone();
+    let Ok(Some(note)) = db.get_note(note_id) else {
+        return;
+    };
+
+    {
+        let mut s = state.borrow_mut();
+        s.is_loading_note = true;
+        s.selected_note_id = Some(note.id);
+    }
+
+    w.title_entry.set_text(&note.title);
+    let buf = w.text_view.buffer();
+    buf.begin_irreversible_action();
+    let text = RichDoc::from_json(&note.body_json)
+        .map(|d| d.to_plain_text())
+        .unwrap_or_else(|_| note.plain_text.clone());
+    buf.set_text(&text);
+    buf.end_irreversible_action();
+
+    w.pin_btn.set_active(note.is_pinned);
+    let in_trash = note.is_trashed;
+    w.trash_btn.set_visible(!in_trash);
+    w.restore_btn.set_visible(in_trash);
+    w.delete_perm_btn.set_visible(in_trash);
+    w.title_entry.set_editable(!in_trash);
+    w.text_view.set_editable(!in_trash);
+    w.editor_stack.set_visible_child_name("editor");
+
+    refresh_note_tags(state, w, note.id);
+
+    state.borrow_mut().is_loading_note = false;
+}
+
+fn schedule_debounced_save(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
+    let (is_loading, note_id) = {
+        let s = state.borrow();
+        (s.is_loading_note, s.selected_note_id)
+    };
+    if is_loading {
+        return;
+    }
+    let Some(note_id) = note_id else {
+        return;
+    };
+
+    let title = w.title_entry.text().to_string();
+    let buf = w.text_view.buffer();
+    let text = buf.text(&buf.start_iter(), &buf.end_iter(), false).to_string();
+    let doc = RichDoc::from_plain_text(&text);
+
+    {
+        let mut s = state.borrow_mut();
+        s.dirty_note = Some((note_id, title, doc));
+        if let Some(src) = s.debounce_source.take() {
+            src.remove();
+        }
+    }
+
+    let state_clone = state.clone();
+    let w_clone = w.clone();
+    let source_id = glib::timeout_add_local_once(Duration::from_millis(400), move || {
+        state_clone.borrow_mut().debounce_source = None;
+        let payload = state_clone.borrow_mut().dirty_note.take();
+        if let Some((id, title, doc)) = payload {
+            let db = state_clone.borrow().db.clone();
+            std::thread::spawn(move || {
+                let _ = db.update_note_content(id, title, doc);
+            });
+            refresh_notes_list(&state_clone, &w_clone);
+        }
+    });
+    state.borrow_mut().debounce_source = Some(source_id);
+}
+
+fn flush_dirty_now(state: &Rc<RefCell<HubState>>) {
+    let (db, payload) = {
+        let mut s = state.borrow_mut();
+        if let Some(src) = s.debounce_source.take() {
+            src.remove();
+        }
+        (s.db.clone(), s.dirty_note.take())
+    };
+    if let Some((id, title, doc)) = payload {
+        let _ = db.update_note_content(id, title, doc);
+    }
+}
+
+fn refresh_notes_list(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
+    while let Some(child) = w.notes_list.first_child() {
+        w.notes_list.remove(&child);
+    }
+
+    let (db, filter, selected_id) = {
+        let s = state.borrow();
+        (s.db.clone(), s.filter, s.selected_note_id)
+    };
+    let query = w.search_entry.text().to_string();
+
+    let items: Vec<NoteRowItem> = if !query.trim().is_empty() {
+        db.search_notes(&query, matches!(filter, NoteFilter::Trash), 100)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|h| NoteRowItem {
+                id: h.note_id,
+                title: h.title,
+                preview: h.snippet,
+                updated_at: h.updated_at,
+                is_pinned: h.is_pinned,
+                bg_color: h.bg_color,
+            })
+            .collect()
+    } else {
+        db.list_notes(filter)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|n: Note| NoteRowItem {
+                id: n.id,
+                title: n.title,
+                preview: n.plain_text.lines().next().unwrap_or("").to_string(),
+                updated_at: n.updated_at,
+                is_pinned: n.is_pinned,
+                bg_color: n.style.bg_color,
+            })
+            .collect()
+    };
+
+    for item in items {
+        let row = build_note_card_row(&item);
+        w.notes_list.append(&row);
+        if selected_id == Some(item.id) {
+            w.notes_list.select_row(Some(&row));
+        }
+    }
+}
+
+fn build_note_card_row(item: &NoteRowItem) -> gtk4::ListBoxRow {
+    let hbox = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    hbox.add_css_class("note-card");
+
+    let accent = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    accent.add_css_class("note-accent-bar");
+    if let Some(hex) = &item.bg_color {
+        let cls = format!("note-accent-{}", item.id);
+        accent.add_css_class(&cls);
+        if let Some(display) = gdk::Display::default() {
+            let provider = gtk4::CssProvider::new();
+            provider.load_from_string(&format!(".{cls} {{ background-color: {hex}; }}"));
+            gtk4::style_context_add_provider_for_display(
+                &display,
+                &provider,
+                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+        }
+    }
+    hbox.append(&accent);
+
+    let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
+    vbox.set_hexpand(true);
+
+    let top = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    let title_text = if item.title.trim().is_empty() {
+        "Untitled Note"
+    } else {
+        &item.title
+    };
+    let title_lbl = gtk4::Label::builder()
+        .label(title_text)
+        .xalign(0.0)
+        .hexpand(true)
+        .ellipsize(gtk4::pango::EllipsizeMode::End)
+        .css_classes(["heading"])
+        .build();
+    top.append(&title_lbl);
+
+    if item.is_pinned {
+        let pin = gtk4::Image::from_icon_name("view-pin-symbolic");
+        pin.set_pixel_size(14);
+        top.append(&pin);
+    }
+    vbox.append(&top);
+
+    let preview_lbl = gtk4::Label::builder()
+        .label(item.preview.trim())
+        .xalign(0.0)
+        .ellipsize(gtk4::pango::EllipsizeMode::End)
+        .css_classes(["dim-label", "caption"])
+        .build();
+    vbox.append(&preview_lbl);
+
+    let ts = Local
+        .timestamp_opt(item.updated_at, 0)
+        .single()
+        .map(|dt| dt.format("%b %d, %H:%M").to_string())
+        .unwrap_or_default();
+    let date_lbl = gtk4::Label::builder()
+        .label(&ts)
+        .xalign(0.0)
+        .css_classes(["dim-label", "caption"])
+        .build();
+    vbox.append(&date_lbl);
+
+    hbox.append(&vbox);
+
+    let row = gtk4::ListBoxRow::builder()
+        .child(&hbox)
+        .name(item.id.to_string())
+        .build();
+    row
+}
+
+fn refresh_folders(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
+    while let Some(child) = w.folders_list.first_child() {
+        w.folders_list.remove(&child);
+    }
+    let db = state.borrow().db.clone();
+    for folder in db.list_folders().unwrap_or_default() {
+        let row = adw::ActionRow::builder()
+            .title(&folder.name)
+            .name(folder.id.to_string())
+            .build();
+        row.add_prefix(&gtk4::Image::from_icon_name("folder-symbolic"));
+        w.folders_list.append(&row);
+    }
+}
+
+fn refresh_tags(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
+    while let Some(child) = w.tags_list.first_child() {
+        w.tags_list.remove(&child);
+    }
+    let db = state.borrow().db.clone();
+    for tag in db.list_tags().unwrap_or_default() {
+        let row = adw::ActionRow::builder()
+            .title(format!("#{}", tag.name))
+            .name(tag.id.to_string())
+            .build();
+        w.tags_list.append(&row);
+    }
+}
+
+fn refresh_note_tags(state: &Rc<RefCell<HubState>>, w: &HubWidgets, note_id: i64) {
+    while let Some(child) = w.tags_wrap.first_child() {
+        w.tags_wrap.remove(&child);
+    }
+    let db = state.borrow().db.clone();
+    for tag in db.list_tags_for_note(note_id).unwrap_or_default() {
+        let pill = gtk4::Label::builder()
+            .label(format!("#{}", tag.name))
+            .css_classes(["tag-pill"])
+            .build();
+        w.tags_wrap.append(&pill);
+    }
+}
+
+

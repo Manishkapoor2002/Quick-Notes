@@ -1,0 +1,39 @@
+.note-card {
+    padding: 10px 12px;
+    border-radius: 8px;
+}
+
+.note-accent-bar {
+    min-width: 4px;
+    border-radius: 2px;
+    background-color: @accent_bg_color;
+}
+
+.note-title-entry {
+    font-size: 1.35em;
+    font-weight: 700;
+    padding: 6px 4px;
+    background: transparent;
+    border: none;
+    box-shadow: none;
+}
+
+.note-editor-view {
+    font-size: 1.05em;
+    padding: 12px;
+    background: transparent;
+}
+
+.tag-pill {
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 0.82em;
+    background-color: alpha(@accent_bg_color, 0.16);
+}
+
+.sidebar-section-label {
+    font-size: 0.8em;
+    font-weight: 700;
+    opacity: 0.65;
+    margin: 12px 12px 4px 12px;
+}
