@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Quick Notes
+GenericName=Sticky & Rich Notes
+Comment=Fast, offline-first, zero-AI sticky and rich-text notes for Ubuntu
+Exec=quicknotes %u
+Icon=io.github.quicknotes.QuickNotes
+Terminal=false
+Categories=Utility;TextEditor;GTK;GNOME;
+Keywords=notes;sticky;checklist;markdown;
+StartupNotify=true
+DBusActivatable=false
+Actions=new-sticky;
+
+[Desktop Action new-sticky]
+Name=New Sticky Note
+Exec=quicknotes --quick-add

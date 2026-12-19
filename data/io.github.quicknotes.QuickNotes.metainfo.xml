@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.quicknotes.QuickNotes</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Quick Notes</name>
+  <summary>Fast, offline-first, zero-AI sticky and rich-text notes for Ubuntu</summary>
+  <description>
+    <p>
+      Quick Notes combines the instant visual utility of sticky notes with structured folders,
+      tags, interactive checklists, full-text SQLite FTS5 search, and verified local backups.
+      Strictly offline-first and zero-AI.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.quicknotes.QuickNotes.desktop</launchable>
+  <provides>
+    <binary>quicknotes</binary>
+  </provides>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.1.0" date="2026-12-19" />
+  </releases>
+</component>

@@ -1,0 +1,17 @@
+# cargo-deny configuration enforcing Quick Notes' strict Zero-AI & Zero-Network policy.
+
+[bans]
+multiple-versions = "allow"
+deny = [
+    # Zero HTTP/network client crates
+    { name = "reqwest" },
+    { name = "ureq" },
+    { name = "hyper" },
+    { name = "isahc" },
+    { name = "surf" },
+    # Zero AI/ML/LLM/embedding crates
+    { name = "candle-core" },
+    { name = "ort" },
+    { name = "tch" },
+    { name = "tokenizers" },
+]
