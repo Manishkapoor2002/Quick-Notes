@@ -18,6 +18,14 @@ pub enum SyncEvent {
         style: NoteStyle,
         source_id: u64,
     },
+    NotePinned {
+        note_id: i64,
+        is_pinned: bool,
+        source_id: u64,
+    },
+    NoteLocked {
+        note_id: i64,
+    },
     NoteTrashed {
         note_id: i64,
     },

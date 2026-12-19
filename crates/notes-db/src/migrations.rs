@@ -6,7 +6,7 @@ use rusqlite_migration::{M, Migrations};
 
 use crate::error::DbError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE folders (
@@ -82,8 +82,13 @@ CREATE TRIGGER notes_au AFTER UPDATE OF title, plain_text ON notes BEGIN
 END;
 "#;
 
+const SCHEMA_V2: &str = r#"
+ALTER TABLE folders ADD COLUMN is_locked INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE notes ADD COLUMN is_locked INTEGER NOT NULL DEFAULT 0;
+"#;
+
 pub fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![M::up(SCHEMA_V1)])
+    Migrations::new(vec![M::up(SCHEMA_V1), M::up(SCHEMA_V2)])
 }
 
 /// Ensures `dir` exists and is locked to `0700` on Unix.
