@@ -1,0 +1,457 @@
+use chrono::Utc;
+use notes_core::{
+    Folder, NewNote, Note, NoteFilter, NoteStyle, RichDoc, SearchHit, Tag, sanitize_fts5_query,
+};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+
+use crate::error::DbError;
+
+fn now_unix_secs() -> i64 {
+    Utc::now().timestamp()
+}
+
+fn map_note_row(row: &Row<'_>) -> rusqlite::Result<Note> {
+    Ok(Note {
+        id: row.get(0)?,
+        uuid: row.get(1)?,
+        folder_id: row.get(2)?,
+        title: row.get(3)?,
+        body_json: row.get(4)?,
+        plain_text: row.get(5)?,
+        style: NoteStyle {
+            bg_color: row.get(6)?,
+            fg_color: row.get(7)?,
+            font_family: row.get(8)?,
+            font_size_pt: row.get(9)?,
+            line_height: row.get(10)?,
+            pixels_above_lines: row.get(11)?,
+            pixels_below_lines: row.get(12)?,
+        },
+        is_pinned: row.get::<_, i64>(13)? != 0,
+        is_sticky_open: row.get::<_, i64>(14)? != 0,
+        sticky_width: row.get(15)?,
+        sticky_height: row.get(16)?,
+        is_trashed: row.get::<_, i64>(17)? != 0,
+        created_at: row.get(18)?,
+        updated_at: row.get(19)?,
+    })
+}
+
+const NOTE_SELECT_COLS: &str = "
+    id, uuid, folder_id, title, body_json, plain_text,
+    bg_color, fg_color, font_family, font_size_pt, line_height,
+    pixels_above_lines, pixels_below_lines,
+    is_pinned, is_sticky_open, sticky_width, sticky_height,
+    is_trashed, created_at, updated_at
+";
+
+pub fn create_note(conn: &Connection, input: &NewNote) -> Result<Note, DbError> {
+    let body_json = input.doc.to_json()?;
+    let plain_text = input.doc.to_plain_text();
+    let uuid = Note::new_uuid();
+    let now = now_unix_secs();
+
+    conn.execute(
+        "INSERT INTO notes (
+            uuid, folder_id, title, body_json, plain_text,
+            bg_color, fg_color, font_family, font_size_pt, line_height,
+            pixels_above_lines, pixels_below_lines,
+            is_pinned, is_sticky_open, sticky_width, sticky_height,
+            is_trashed, created_at, updated_at
+        ) VALUES (
+            ?1, ?2, ?3, ?4, ?5,
+            ?6, ?7, ?8, ?9, ?10,
+            ?11, ?12,
+            ?13, ?14, ?15, ?16,
+            0, ?17, ?17
+        )",
+        params![
+            uuid,
+            input.folder_id,
+            input.title,
+            body_json,
+            plain_text,
+            input.style.bg_color,
+            input.style.fg_color,
+            input.style.font_family,
+            input.style.font_size_pt,
+            input.style.line_height,
+            input.style.pixels_above_lines,
+            input.style.pixels_below_lines,
+            i64::from(input.is_pinned),
+            i64::from(input.is_sticky_open),
+            input.sticky_width,
+            input.sticky_height,
+            now,
+        ],
+    )?;
+
+    let id = conn.last_insert_rowid();
+    get_note(conn, id)?.ok_or(DbError::Sqlite(rusqlite::Error::QueryReturnedNoRows))
+}
+
+pub fn get_note(conn: &Connection, note_id: i64) -> Result<Option<Note>, DbError> {
+    let sql = format!("SELECT {NOTE_SELECT_COLS} FROM notes WHERE id = ?1");
+    conn.query_row(&sql, [note_id], map_note_row)
+        .optional()
+        .map_err(DbError::from)
+}
+
+pub fn update_note_content(
+    conn: &Connection,
+    note_id: i64,
+    title: &str,
+    doc: &RichDoc,
+) -> Result<(), DbError> {
+    let body_json = doc.to_json()?;
+    let plain_text = doc.to_plain_text();
+    let now = now_unix_secs();
+
+    conn.execute(
+        "UPDATE notes SET title = ?1, body_json = ?2, plain_text = ?3, updated_at = ?4 WHERE id = ?5",
+        params![title, body_json, plain_text, now, note_id],
+    )?;
+    Ok(())
+}
+
+pub fn update_note_style(
+    conn: &Connection,
+    note_id: i64,
+    style: &NoteStyle,
+) -> Result<(), DbError> {
+    let now = now_unix_secs();
+    conn.execute(
+        "UPDATE notes SET
+            bg_color = ?1,
+            fg_color = ?2,
+            font_family = ?3,
+            font_size_pt = ?4,
+            line_height = ?5,
+            pixels_above_lines = ?6,
+            pixels_below_lines = ?7,
+            updated_at = ?8
+         WHERE id = ?9",
+        params![
+            style.bg_color,
+            style.fg_color,
+            style.font_family,
+            style.font_size_pt,
+            style.line_height,
+            style.pixels_above_lines,
+            style.pixels_below_lines,
+            now,
+            note_id,
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn set_note_folder(
+    conn: &Connection,
+    note_id: i64,
+    folder_id: Option<i64>,
+) -> Result<(), DbError> {
+    let now = now_unix_secs();
+    conn.execute(
+        "UPDATE notes SET folder_id = ?1, updated_at = ?2 WHERE id = ?3",
+        params![folder_id, now, note_id],
+    )?;
+    Ok(())
+}
+
+pub fn set_note_pinned(conn: &Connection, note_id: i64, pinned: bool) -> Result<(), DbError> {
+    let now = now_unix_secs();
+    conn.execute(
+        "UPDATE notes SET is_pinned = ?1, updated_at = ?2 WHERE id = ?3",
+        params![i64::from(pinned), now, note_id],
+    )?;
+    Ok(())
+}
+
+pub fn set_note_sticky_state(
+    conn: &Connection,
+    note_id: i64,
+    is_sticky_open: bool,
+    sticky_width: i32,
+    sticky_height: i32,
+) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE notes SET is_sticky_open = ?1, sticky_width = ?2, sticky_height = ?3 WHERE id = ?4",
+        params![
+            i64::from(is_sticky_open),
+            sticky_width,
+            sticky_height,
+            note_id
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn set_note_trashed(conn: &Connection, note_id: i64, trashed: bool) -> Result<(), DbError> {
+    let now = now_unix_secs();
+    conn.execute(
+        "UPDATE notes SET is_trashed = ?1, is_sticky_open = CASE WHEN ?1 = 1 THEN 0 ELSE is_sticky_open END, updated_at = ?2 WHERE id = ?3",
+        params![i64::from(trashed), now, note_id],
+    )?;
+    Ok(())
+}
+
+pub fn delete_note_permanently(conn: &Connection, note_id: i64) -> Result<(), DbError> {
+    conn.execute("DELETE FROM notes WHERE id = ?1", [note_id])?;
+    Ok(())
+}
+
+pub fn empty_trash(conn: &Connection) -> Result<usize, DbError> {
+    let count = conn.execute("DELETE FROM notes WHERE is_trashed = 1", [])?;
+    Ok(count)
+}
+
+pub fn list_notes(conn: &Connection, filter: NoteFilter) -> Result<Vec<Note>, DbError> {
+    let mut notes = match filter {
+        NoteFilter::All => {
+            let sql = format!(
+                "SELECT {NOTE_SELECT_COLS} FROM notes WHERE is_trashed = 0 ORDER BY is_pinned DESC, updated_at DESC, id DESC"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map([], map_note_row)?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        }
+        NoteFilter::Pinned => {
+            let sql = format!(
+                "SELECT {NOTE_SELECT_COLS} FROM notes WHERE is_trashed = 0 AND is_pinned = 1 ORDER BY updated_at DESC, id DESC"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map([], map_note_row)?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        }
+        NoteFilter::Checklists => {
+            let sql = format!(
+                "SELECT {NOTE_SELECT_COLS} FROM notes WHERE is_trashed = 0 AND body_json LIKE '%\"checklist\"%' ORDER BY is_pinned DESC, updated_at DESC, id DESC"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map([], map_note_row)?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        }
+        NoteFilter::Trash => {
+            let sql = format!(
+                "SELECT {NOTE_SELECT_COLS} FROM notes WHERE is_trashed = 1 ORDER BY updated_at DESC, id DESC"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map([], map_note_row)?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        }
+        NoteFilter::Folder(folder_id) => {
+            let sql = format!(
+                "SELECT {NOTE_SELECT_COLS} FROM notes WHERE is_trashed = 0 AND folder_id = ?1 ORDER BY is_pinned DESC, updated_at DESC, id DESC"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map([folder_id], map_note_row)?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        }
+        NoteFilter::Tag(tag_id) => {
+            let sql = format!(
+                "SELECT n.id, n.uuid, n.folder_id, n.title, n.body_json, n.plain_text,
+                        n.bg_color, n.fg_color, n.font_family, n.font_size_pt, n.line_height,
+                        n.pixels_above_lines, n.pixels_below_lines,
+                        n.is_pinned, n.is_sticky_open, n.sticky_width, n.sticky_height,
+                        n.is_trashed, n.created_at, n.updated_at
+                 FROM notes n
+                 INNER JOIN note_tags nt ON nt.note_id = n.id
+                 WHERE n.is_trashed = 0 AND nt.tag_id = ?1
+                 ORDER BY n.is_pinned DESC, n.updated_at DESC, n.id DESC"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map([tag_id], map_note_row)?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        }
+    };
+
+    if matches!(filter, NoteFilter::Checklists) {
+        notes.retain(|n| {
+            RichDoc::from_json(&n.body_json)
+                .map(|doc| doc.has_checklist())
+                .unwrap_or(false)
+        });
+    }
+
+    Ok(notes)
+}
+
+pub fn list_open_sticky_notes(conn: &Connection) -> Result<Vec<Note>, DbError> {
+    let sql = format!(
+        "SELECT {NOTE_SELECT_COLS} FROM notes WHERE is_trashed = 0 AND is_sticky_open = 1 ORDER BY id ASC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map([], map_note_row)?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+pub fn search_notes(
+    conn: &Connection,
+    raw_query: &str,
+    include_trashed: bool,
+    limit: usize,
+) -> Result<Vec<SearchHit>, DbError> {
+    let Some(fts_query) = sanitize_fts5_query(raw_query) else {
+        return Ok(Vec::new());
+    };
+
+    let sql = if include_trashed {
+        "SELECT n.id, n.title, snippet(notes_fts, 1, '<b>', '</b>', '…', 16),
+                bm25(notes_fts, 5.0, 1.0) AS rank,
+                n.is_pinned, n.bg_color, n.updated_at
+         FROM notes_fts
+         INNER JOIN notes n ON n.id = notes_fts.rowid
+         WHERE notes_fts MATCH ?1
+         ORDER BY rank ASC, n.updated_at DESC
+         LIMIT ?2"
+    } else {
+        "SELECT n.id, n.title, snippet(notes_fts, 1, '<b>', '</b>', '…', 16),
+                bm25(notes_fts, 5.0, 1.0) AS rank,
+                n.is_pinned, n.bg_color, n.updated_at
+         FROM notes_fts
+         INNER JOIN notes n ON n.id = notes_fts.rowid
+         WHERE notes_fts MATCH ?1 AND n.is_trashed = 0
+         ORDER BY rank ASC, n.updated_at DESC
+         LIMIT ?2"
+    };
+
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map(params![fts_query, limit as i64], |row| {
+        Ok(SearchHit {
+            note_id: row.get(0)?,
+            title: row.get(1)?,
+            snippet: row.get(2)?,
+            rank: row.get(3)?,
+            is_pinned: row.get::<_, i64>(4)? != 0,
+            bg_color: row.get(5)?,
+            updated_at: row.get(6)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+pub fn create_folder(
+    conn: &Connection,
+    name: &str,
+    color_hex: Option<&str>,
+) -> Result<Folder, DbError> {
+    let now = now_unix_secs();
+    conn.execute(
+        "INSERT INTO folders (name, color_hex, sort_order, created_at) VALUES (?1, ?2, 0, ?3)",
+        params![name, color_hex, now],
+    )?;
+    let id = conn.last_insert_rowid();
+    Ok(Folder {
+        id,
+        name: name.to_string(),
+        color_hex: color_hex.map(str::to_string),
+        sort_order: 0,
+        created_at: now,
+    })
+}
+
+pub fn rename_folder(conn: &Connection, folder_id: i64, new_name: &str) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE folders SET name = ?1 WHERE id = ?2",
+        params![new_name, folder_id],
+    )?;
+    Ok(())
+}
+
+pub fn delete_folder(conn: &Connection, folder_id: i64) -> Result<(), DbError> {
+    conn.execute("DELETE FROM folders WHERE id = ?1", [folder_id])?;
+    Ok(())
+}
+
+pub fn list_folders(conn: &Connection) -> Result<Vec<Folder>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, color_hex, sort_order, created_at FROM folders ORDER BY sort_order ASC, name ASC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(Folder {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            color_hex: row.get(2)?,
+            sort_order: row.get(3)?,
+            created_at: row.get(4)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+pub fn get_or_create_tag(conn: &Connection, name: &str) -> Result<Tag, DbError> {
+    conn.execute("INSERT OR IGNORE INTO tags (name) VALUES (?1)", [name])?;
+    let id: i64 = conn.query_row("SELECT id FROM tags WHERE name = ?1", [name], |r| r.get(0))?;
+    Ok(Tag {
+        id,
+        name: name.to_string(),
+    })
+}
+
+pub fn add_tag_to_note(conn: &Connection, note_id: i64, tag_name: &str) -> Result<Tag, DbError> {
+    let tag = get_or_create_tag(conn, tag_name)?;
+    conn.execute(
+        "INSERT OR IGNORE INTO note_tags (note_id, tag_id) VALUES (?1, ?2)",
+        params![note_id, tag.id],
+    )?;
+    Ok(tag)
+}
+
+pub fn remove_tag_from_note(
+    conn: &Connection,
+    note_id: i64,
+    tag_id: i64,
+) -> Result<(), DbError> {
+    conn.execute(
+        "DELETE FROM note_tags WHERE note_id = ?1 AND tag_id = ?2",
+        params![note_id, tag_id],
+    )?;
+    Ok(())
+}
+
+pub fn list_tags(conn: &Connection) -> Result<Vec<Tag>, DbError> {
+    let mut stmt = conn.prepare("SELECT id, name FROM tags ORDER BY name ASC")?;
+    let rows = stmt.query_map([], |row| {
+        Ok(Tag {
+            id: row.get(0)?,
+            name: row.get(1)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+pub fn list_tags_for_note(conn: &Connection, note_id: i64) -> Result<Vec<Tag>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT t.id, t.name FROM tags t
+         INNER JOIN note_tags nt ON nt.tag_id = t.id
+         WHERE nt.note_id = ?1
+         ORDER BY t.name ASC",
+    )?;
+    let rows = stmt.query_map([note_id], |row| {
+        Ok(Tag {
+            id: row.get(0)?,
+            name: row.get(1)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+pub fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>, DbError> {
+    conn.query_row(
+        "SELECT value FROM app_settings WHERE key = ?1",
+        [key],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(DbError::from)
+}
+
+pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<(), DbError> {
+    conn.execute(
+        "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
+}

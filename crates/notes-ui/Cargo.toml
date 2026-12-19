@@ -1,0 +1,16 @@
+[package]
+name = "notes-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "quicknotes"
+path = "src/main.rs"
+
+[dependencies]
+notes-core.workspace = true
+notes-db.workspace = true
+notes-desktop.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
