@@ -32,8 +32,9 @@ fn map_note_row(row: &Row<'_>) -> rusqlite::Result<Note> {
         sticky_width: row.get(15)?,
         sticky_height: row.get(16)?,
         is_trashed: row.get::<_, i64>(17)? != 0,
-        created_at: row.get(18)?,
-        updated_at: row.get(19)?,
+        is_locked: row.get::<_, i64>(18)? != 0,
+        created_at: row.get(19)?,
+        updated_at: row.get(20)?,
     })
 }
 
@@ -42,7 +43,7 @@ const NOTE_SELECT_COLS: &str = "
     bg_color, fg_color, font_family, font_size_pt, line_height,
     pixels_above_lines, pixels_below_lines,
     is_pinned, is_sticky_open, sticky_width, sticky_height,
-    is_trashed, created_at, updated_at
+    is_trashed, is_locked, created_at, updated_at
 ";
 
 pub fn create_note(conn: &Connection, input: &NewNote) -> Result<Note, DbError> {
@@ -57,13 +58,13 @@ pub fn create_note(conn: &Connection, input: &NewNote) -> Result<Note, DbError> 
             bg_color, fg_color, font_family, font_size_pt, line_height,
             pixels_above_lines, pixels_below_lines,
             is_pinned, is_sticky_open, sticky_width, sticky_height,
-            is_trashed, created_at, updated_at
+            is_trashed, is_locked, created_at, updated_at
         ) VALUES (
             ?1, ?2, ?3, ?4, ?5,
             ?6, ?7, ?8, ?9, ?10,
             ?11, ?12,
             ?13, ?14, ?15, ?16,
-            0, ?17, ?17
+            0, ?17, ?18, ?18
         )",
         params![
             uuid,
@@ -82,6 +83,7 @@ pub fn create_note(conn: &Connection, input: &NewNote) -> Result<Note, DbError> 
             i64::from(input.is_sticky_open),
             input.sticky_width,
             input.sticky_height,
+            i64::from(input.is_locked),
             now,
         ],
     )?;
@@ -254,7 +256,7 @@ pub fn list_notes(conn: &Connection, filter: NoteFilter) -> Result<Vec<Note>, Db
                         n.bg_color, n.fg_color, n.font_family, n.font_size_pt, n.line_height,
                         n.pixels_above_lines, n.pixels_below_lines,
                         n.is_pinned, n.is_sticky_open, n.sticky_width, n.sticky_height,
-                        n.is_trashed, n.created_at, n.updated_at
+                        n.is_trashed, n.is_locked, n.created_at, n.updated_at
                  FROM notes n
                  INNER JOIN note_tags nt ON nt.note_id = n.id
                  WHERE n.is_trashed = 0 AND nt.tag_id = ?1
@@ -279,11 +281,37 @@ pub fn list_notes(conn: &Connection, filter: NoteFilter) -> Result<Vec<Note>, Db
 
 pub fn list_open_sticky_notes(conn: &Connection) -> Result<Vec<Note>, DbError> {
     let sql = format!(
-        "SELECT {NOTE_SELECT_COLS} FROM notes WHERE is_trashed = 0 AND is_sticky_open = 1 ORDER BY id ASC"
+        "SELECT {NOTE_SELECT_COLS} FROM notes
+         WHERE is_trashed = 0 AND is_sticky_open = 1 AND is_locked = 0
+           AND (folder_id IS NULL OR folder_id NOT IN (SELECT id FROM folders WHERE is_locked = 1))
+         ORDER BY id ASC"
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map([], map_note_row)?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+pub fn set_note_locked(conn: &Connection, note_id: i64, locked: bool) -> Result<(), DbError> {
+    let now = now_unix_secs();
+    conn.execute(
+        "UPDATE notes SET is_locked = ?1, is_sticky_open = CASE WHEN ?1 = 1 THEN 0 ELSE is_sticky_open END, updated_at = ?2 WHERE id = ?3",
+        params![i64::from(locked), now, note_id],
+    )?;
+    Ok(())
+}
+
+pub fn set_folder_locked(conn: &Connection, folder_id: i64, locked: bool) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE folders SET is_locked = ?1 WHERE id = ?2",
+        params![i64::from(locked), folder_id],
+    )?;
+    if locked {
+        conn.execute(
+            "UPDATE notes SET is_sticky_open = 0 WHERE folder_id = ?1",
+            [folder_id],
+        )?;
+    }
+    Ok(())
 }
 
 pub fn search_notes(
@@ -297,7 +325,11 @@ pub fn search_notes(
     };
 
     let sql = if include_trashed {
-        "SELECT n.id, n.title, snippet(notes_fts, 1, '<b>', '</b>', '…', 16),
+        "SELECT n.id,
+                CASE WHEN n.is_locked = 1 OR EXISTS(SELECT 1 FROM folders f WHERE f.id = n.folder_id AND f.is_locked = 1)
+                     THEN 'Private Note' ELSE n.title END,
+                CASE WHEN n.is_locked = 1 OR EXISTS(SELECT 1 FROM folders f WHERE f.id = n.folder_id AND f.is_locked = 1)
+                     THEN '🔒 Locked — authenticate to view' ELSE snippet(notes_fts, 1, '<b>', '</b>', '…', 16) END,
                 bm25(notes_fts, 5.0, 1.0) AS rank,
                 n.is_pinned, n.bg_color, n.updated_at
          FROM notes_fts
@@ -306,7 +338,11 @@ pub fn search_notes(
          ORDER BY rank ASC, n.updated_at DESC
          LIMIT ?2"
     } else {
-        "SELECT n.id, n.title, snippet(notes_fts, 1, '<b>', '</b>', '…', 16),
+        "SELECT n.id,
+                CASE WHEN n.is_locked = 1 OR EXISTS(SELECT 1 FROM folders f WHERE f.id = n.folder_id AND f.is_locked = 1)
+                     THEN 'Private Note' ELSE n.title END,
+                CASE WHEN n.is_locked = 1 OR EXISTS(SELECT 1 FROM folders f WHERE f.id = n.folder_id AND f.is_locked = 1)
+                     THEN '🔒 Locked — authenticate to view' ELSE snippet(notes_fts, 1, '<b>', '</b>', '…', 16) END,
                 bm25(notes_fts, 5.0, 1.0) AS rank,
                 n.is_pinned, n.bg_color, n.updated_at
          FROM notes_fts
@@ -347,6 +383,7 @@ pub fn create_folder(
         name: name.to_string(),
         color_hex: color_hex.map(str::to_string),
         sort_order: 0,
+        is_locked: false,
         created_at: now,
     })
 }
@@ -366,7 +403,7 @@ pub fn delete_folder(conn: &Connection, folder_id: i64) -> Result<(), DbError> {
 
 pub fn list_folders(conn: &Connection) -> Result<Vec<Folder>, DbError> {
     let mut stmt = conn.prepare(
-        "SELECT id, name, color_hex, sort_order, created_at FROM folders ORDER BY sort_order ASC, name ASC",
+        "SELECT id, name, color_hex, sort_order, is_locked, created_at FROM folders ORDER BY sort_order ASC, name ASC",
     )?;
     let rows = stmt.query_map([], |row| {
         Ok(Folder {
@@ -374,7 +411,8 @@ pub fn list_folders(conn: &Connection) -> Result<Vec<Folder>, DbError> {
             name: row.get(1)?,
             color_hex: row.get(2)?,
             sort_order: row.get(3)?,
-            created_at: row.get(4)?,
+            is_locked: row.get::<_, i64>(4)? != 0,
+            created_at: row.get(5)?,
         })
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)

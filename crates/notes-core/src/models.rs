@@ -10,6 +10,7 @@ pub struct Folder {
     pub name: String,
     pub color_hex: Option<String>,
     pub sort_order: i32,
+    pub is_locked: bool,
     pub created_at: i64,
 }
 
@@ -47,6 +48,7 @@ pub struct Note {
     pub sticky_width: i32,
     pub sticky_height: i32,
     pub is_trashed: bool,
+    pub is_locked: bool,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -69,6 +71,7 @@ pub struct NewNote {
     pub is_sticky_open: bool,
     pub sticky_width: i32,
     pub sticky_height: i32,
+    pub is_locked: bool,
 }
 
 impl Default for NewNote {
@@ -82,6 +85,7 @@ impl Default for NewNote {
             is_sticky_open: false,
             sticky_width: 320,
             sticky_height: 340,
+            is_locked: false,
         }
     }
 }

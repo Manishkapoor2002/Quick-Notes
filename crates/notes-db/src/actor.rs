@@ -58,6 +58,16 @@ enum DbCommand {
         trashed: bool,
         reply: Reply<()>,
     },
+    SetNoteLocked {
+        note_id: i64,
+        locked: bool,
+        reply: Reply<()>,
+    },
+    SetFolderLocked {
+        folder_id: i64,
+        locked: bool,
+        reply: Reply<()>,
+    },
     DeleteNotePermanently {
         note_id: i64,
         reply: Reply<()>,
@@ -326,6 +336,30 @@ fn run_actor_loop(
             } => {
                 let res = match conn.as_ref() {
                     Some(c) => repo::set_note_trashed(c, note_id, trashed)
+                        .inspect(|_| write_generation += 1),
+                    None => Err(DbError::ActorStopped),
+                };
+                let _ = reply.send(res);
+            }
+            DbCommand::SetNoteLocked {
+                note_id,
+                locked,
+                reply,
+            } => {
+                let res = match conn.as_ref() {
+                    Some(c) => repo::set_note_locked(c, note_id, locked)
+                        .inspect(|_| write_generation += 1),
+                    None => Err(DbError::ActorStopped),
+                };
+                let _ = reply.send(res);
+            }
+            DbCommand::SetFolderLocked {
+                folder_id,
+                locked,
+                reply,
+            } => {
+                let res = match conn.as_ref() {
+                    Some(c) => repo::set_folder_locked(c, folder_id, locked)
                         .inspect(|_| write_generation += 1),
                     None => Err(DbError::ActorStopped),
                 };
@@ -626,6 +660,22 @@ impl DbHandle {
         self.call(|reply| DbCommand::SetNoteTrashed {
             note_id,
             trashed,
+            reply,
+        })
+    }
+
+    pub fn set_note_locked(&self, note_id: i64, locked: bool) -> Result<(), DbError> {
+        self.call(|reply| DbCommand::SetNoteLocked {
+            note_id,
+            locked,
+            reply,
+        })
+    }
+
+    pub fn set_folder_locked(&self, folder_id: i64, locked: bool) -> Result<(), DbError> {
+        self.call(|reply| DbCommand::SetFolderLocked {
+            folder_id,
+            locked,
             reply,
         })
     }

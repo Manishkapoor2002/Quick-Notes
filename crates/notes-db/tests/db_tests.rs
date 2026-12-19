@@ -265,3 +265,52 @@ fn wal_dirty_restore_recovers_exact_state_and_fts() {
     actor.shutdown().unwrap();
     assert!(dir.path().join("data/notes.db").exists());
 }
+
+#[test]
+fn private_notes_and_folders_lock_mask_search_and_block_stickies() {
+    let (_dir, actor) = spawn_test_actor();
+    let handle = actor.handle();
+
+    let secret_folder = handle.create_folder("Secret", None).unwrap();
+    let n_folder = handle
+        .create_note(NewNote {
+            folder_id: Some(secret_folder.id),
+            title: "Bank Info".into(),
+            doc: RichDoc::from_plain_text("Account number 12345"),
+            is_sticky_open: true,
+            ..Default::default()
+        })
+        .unwrap();
+
+    let n_individual = handle
+        .create_note(NewNote {
+            title: "Diary".into(),
+            doc: RichDoc::from_plain_text("Personal thoughts"),
+            is_sticky_open: true,
+            ..Default::default()
+        })
+        .unwrap();
+
+    assert_eq!(handle.list_open_sticky_notes().unwrap().len(), 2);
+
+    // Lock folder & individual note
+    handle.set_folder_locked(secret_folder.id, true).unwrap();
+    handle.set_note_locked(n_individual.id, true).unwrap();
+
+    // Locked notes & folders must not reopen as stickies
+    assert_eq!(handle.list_open_sticky_notes().unwrap().len(), 0);
+    assert!(handle.get_note(n_individual.id).unwrap().unwrap().is_locked);
+    assert!(handle.list_folders().unwrap()[0].is_locked);
+
+    // Search hits must mask title & snippet
+    let hits = handle.search_notes("Account", false, 10).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].note_id, n_folder.id);
+    assert_eq!(hits[0].title, "Private Note");
+    assert!(hits[0].snippet.contains("Locked"));
+
+    // Unlock folder -> search reveals title & snippet again
+    handle.set_folder_locked(secret_folder.id, false).unwrap();
+    let hits2 = handle.search_notes("Account", false, 10).unwrap();
+    assert_eq!(hits2[0].title, "Bank Info");
+}

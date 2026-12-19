@@ -102,6 +102,8 @@ This project is built in **6 vertical phases**, each ending in a runnable, testa
 | **Phase 4** | [specs/phase-4-sticky-windows-wayland-integration.md](specs/phase-4-sticky-windows-wayland-integration.md) | Detachable Sticky Windows, `ksni` tray, `ashpd` GlobalShortcuts (`Super+Shift+N`), CLI flags, XDG Autostart |
 | **Phase 5** | [specs/phase-5-backup-ui-export-encryption.md](specs/phase-5-backup-ui-export-encryption.md) | Backup Manager UI, Markdown/TXT/ZIP Export & Import, optional `SQLCipher + oo7` encryption |
 | **Phase 6** | [specs/phase-6-packaging-profiling-hardening.md](specs/phase-6-packaging-profiling-hardening.md) | `cargo-deb` `.deb` + GNOME 50 Flatpak manifest, `smem` memory profiling, 5 Release Gates |
+| **Feature: Private Notes** | [specs/feature-private-notes.md](specs/feature-private-notes.md) | System-password-protected private notes (`is_locked`, native Polkit auth, masked previews) |
+| **Feature: Pin Todo Notes** | [specs/feature-pin-todo-notes.md](specs/feature-pin-todo-notes.md) | Quick-pin on Todo cards, Checklists pinned-first sorting, Sticky Pin sync |
 
 ### Git Commit Rule
 **After completing and verifying each phase**, commit all changes for that phase with a clear, descriptive conventional commit message, for example:

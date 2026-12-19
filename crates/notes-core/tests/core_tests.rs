@@ -160,6 +160,7 @@ fn markdown_and_zip_export_import_roundtrip() {
         sticky_width: 320,
         sticky_height: 340,
         is_trashed: false,
+        is_locked: false,
         created_at: 100,
         updated_at: 200,
     };
@@ -168,6 +169,7 @@ fn markdown_and_zip_export_import_roundtrip() {
         name: "Work".into(),
         color_hex: None,
         sort_order: 0,
+        is_locked: false,
         created_at: 100,
     };
     let count = export_notes_to_zip(&tmp, &[note], &[folder]).unwrap();

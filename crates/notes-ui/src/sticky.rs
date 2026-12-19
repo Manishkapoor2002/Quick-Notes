@@ -95,6 +95,11 @@ fn build_sticky_window(
         .icon_name("list-add-symbolic")
         .tooltip_text("New Sticky Note")
         .build();
+    let pin_btn = gtk4::ToggleButton::builder()
+        .icon_name("view-pin-symbolic")
+        .active(note.is_pinned)
+        .tooltip_text("Pin Note")
+        .build();
     let appearance_btn = gtk4::MenuButton::builder()
         .icon_name("color-select-symbolic")
         .tooltip_text("Sticky Appearance")
@@ -105,6 +110,7 @@ fn build_sticky_window(
         .build();
 
     header.pack_start(&add_btn);
+    header.pack_start(&pin_btn);
     header.pack_end(&popin_btn);
     header.pack_end(&appearance_btn);
 
@@ -215,6 +221,23 @@ fn build_sticky_window(
             bus.publish(SyncEvent::FocusNoteInHub { note_id });
         });
     }
+    {
+        let db = db.clone();
+        let bus = bus.clone();
+        let is_syncing = is_syncing.clone();
+        pin_btn.connect_toggled(move |btn| {
+            if *is_syncing.borrow() {
+                return;
+            }
+            let pinned = btn.is_active();
+            let _ = db.set_note_pinned(note_id, pinned);
+            bus.publish(SyncEvent::NotePinned {
+                note_id,
+                is_pinned: pinned,
+                source_id,
+            });
+        });
+    }
 
     // Appearance popover
     {
@@ -247,6 +270,7 @@ fn build_sticky_window(
         let text_view = text_view.clone();
         let surface = surface.clone();
         let style_state = style_state.clone();
+        let pin_btn = pin_btn.clone();
         let is_syncing = is_syncing.clone();
         let win_c = win.clone();
         let cb = schedule_save.clone();
@@ -271,6 +295,18 @@ fn build_sticky_window(
             } if *id == note_id && *src != source_id => {
                 *style_state.borrow_mut() = style.clone();
                 apply_note_style(note_id, style, &surface, &text_view);
+            }
+            SyncEvent::NotePinned {
+                note_id: id,
+                is_pinned,
+                source_id: src,
+            } if *id == note_id && *src != source_id => {
+                *is_syncing.borrow_mut() = true;
+                pin_btn.set_active(*is_pinned);
+                *is_syncing.borrow_mut() = false;
+            }
+            SyncEvent::NoteLocked { note_id: id } if *id == note_id => {
+                win_c.close();
             }
             SyncEvent::NoteTrashed { note_id: id } if *id == note_id => {
                 win_c.close();

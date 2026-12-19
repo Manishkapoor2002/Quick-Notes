@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -13,6 +14,7 @@ use notes_core::{
     markdown_to_rich_doc, rich_doc_to_markdown, rich_doc_to_plain_text,
 };
 use notes_db::DbHandle;
+use notes_desktop::auth::verify_system_password_async;
 use notes_desktop::shortcuts::HotkeyStatus;
 
 use crate::appearance::{apply_note_style, build_appearance_popover, show_preferences_dialog};
@@ -28,6 +30,7 @@ struct NoteRowItem {
     preview: String,
     updated_at: i64,
     is_pinned: bool,
+    is_locked_effective: bool,
     bg_color: Option<String>,
 }
 
@@ -43,6 +46,8 @@ struct HubState {
     filter: NoteFilter,
     selected_note_id: Option<i64>,
     selected_note_style: NoteStyle,
+    unlocked_notes: HashSet<i64>,
+    unlocked_folders: HashSet<i64>,
     is_loading_note: bool,
     is_refreshing_list: bool,
     dirty_note: Option<(i64, String, RichDoc)>,
@@ -71,7 +76,9 @@ struct HubWidgets {
     title_entry: gtk4::Entry,
     text_view: gtk4::TextView,
     pin_btn: gtk4::ToggleButton,
+    lock_btn: gtk4::ToggleButton,
     popout_btn: gtk4::Button,
+    unlock_note_btn: gtk4::Button,
     trash_btn: gtk4::Button,
     restore_btn: gtk4::Button,
     delete_perm_btn: gtk4::Button,
@@ -267,6 +274,10 @@ pub fn build_main_hub(
         .icon_name("window-new-symbolic")
         .tooltip_text("Pop Out as Sticky")
         .build();
+    let lock_btn = gtk4::ToggleButton::builder()
+        .icon_name("changes-prevent-symbolic")
+        .tooltip_text("Lock / Make Private (System Password)")
+        .build();
     let trash_btn = gtk4::Button::builder()
         .icon_name("user-trash-symbolic")
         .tooltip_text("Move to Trash")
@@ -284,6 +295,7 @@ pub fn build_main_hub(
         .build();
 
     editor_header.pack_start(&pin_btn);
+    editor_header.pack_start(&lock_btn);
     editor_header.pack_start(&add_tag_btn);
     editor_header.pack_start(&appearance_btn);
     editor_header.pack_start(&popout_btn);
@@ -335,8 +347,21 @@ pub fn build_main_hub(
         .description("Select a note or press Ctrl+N to create one.")
         .build();
 
+    let unlock_note_btn = gtk4::Button::builder()
+        .label("Unlock with System Password")
+        .css_classes(["suggested-action", "pill"])
+        .halign(gtk4::Align::Center)
+        .build();
+    let locked_status = adw::StatusPage::builder()
+        .icon_name("changes-prevent-symbolic")
+        .title("Private Note Locked")
+        .description("Authenticate with your Ubuntu system password to view or edit this note.")
+        .child(&unlock_note_btn)
+        .build();
+
     let editor_stack = gtk4::Stack::new();
     editor_stack.add_named(&empty_status, Some("empty"));
+    editor_stack.add_named(&locked_status, Some("locked"));
     editor_stack.add_named(&editor_vbox, Some("editor"));
     editor_stack.set_visible_child_name("empty");
 
@@ -381,6 +406,8 @@ pub fn build_main_hub(
         filter: NoteFilter::All,
         selected_note_id: None,
         selected_note_style: NoteStyle::default(),
+        unlocked_notes: HashSet::new(),
+        unlocked_folders: HashSet::new(),
         is_loading_note: false,
         is_refreshing_list: false,
         dirty_note: None,
@@ -408,7 +435,9 @@ pub fn build_main_hub(
         title_entry,
         text_view: text_view.clone(),
         pin_btn,
+        lock_btn,
         popout_btn,
+        unlock_note_btn,
         trash_btn,
         restore_btn,
         delete_perm_btn,
@@ -495,7 +524,7 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         });
     }
 
-    // Folder selection
+    // Folder selection (with folder-level lock gate)
     {
         let state = state.clone();
         let wc = w.clone();
@@ -505,6 +534,33 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
             wc.tags_list.unselect_all();
             if let Ok(folder_id) = row.widget_name().parse::<i64>() {
                 flush_dirty_now(&state);
+                let is_locked_folder = {
+                    let s = state.borrow();
+                    let folder_locked = s
+                        .db
+                        .list_folders()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .find(|f| f.id == folder_id)
+                        .is_some_and(|f| f.is_locked);
+                    folder_locked && !s.unlocked_folders.contains(&folder_id)
+                };
+                if is_locked_folder {
+                    let state_auth = state.clone();
+                    let wc_auth = wc.clone();
+                    verify_system_password_async(move |res| {
+                        if res.is_ok() {
+                            state_auth.borrow_mut().unlocked_folders.insert(folder_id);
+                            state_auth.borrow_mut().filter = NoteFilter::Folder(folder_id);
+                            wc_auth.empty_trash_btn.set_visible(false);
+                            refresh_folders(&state_auth, &wc_auth);
+                            refresh_notes_list(&state_auth, &wc_auth);
+                        } else {
+                            wc_auth.folders_list.unselect_all();
+                        }
+                    });
+                    return;
+                }
                 state.borrow_mut().filter = NoteFilter::Folder(folder_id);
                 wc.empty_trash_btn.set_visible(false);
                 refresh_notes_list(&state, &wc);
@@ -606,17 +662,96 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         let state = state.clone();
         let wc = w.clone();
         w.pin_btn.connect_toggled(move |btn| {
-            let (db, note_id, is_loading) = {
+            let (db, note_id, is_loading, bus, src_id) = {
                 let s = state.borrow();
-                (s.db.clone(), s.selected_note_id, s.is_loading_note)
+                (
+                    s.db.clone(),
+                    s.selected_note_id,
+                    s.is_loading_note,
+                    s.bus.clone(),
+                    s.hub_source_id,
+                )
             };
             if is_loading {
                 return;
             }
             if let Some(id) = note_id {
-                let _ = db.set_note_pinned(id, btn.is_active());
+                let pinned = btn.is_active();
+                let _ = db.set_note_pinned(id, pinned);
+                bus.publish(SyncEvent::NotePinned {
+                    note_id: id,
+                    is_pinned: pinned,
+                    source_id: src_id,
+                });
                 refresh_notes_list(&state, &wc);
             }
+        });
+    }
+
+    // Note Lock / Unlock toggle (system password protected)
+    {
+        let state = state.clone();
+        let wc = w.clone();
+        w.lock_btn.connect_toggled(move |btn| {
+            let (db, note_id, is_loading, bus) = {
+                let s = state.borrow();
+                (s.db.clone(), s.selected_note_id, s.is_loading_note, s.bus.clone())
+            };
+            if is_loading {
+                return;
+            }
+            let Some(id) = note_id else { return };
+            let want_locked = btn.is_active();
+            if want_locked {
+                flush_dirty_now(&state);
+                let _ = db.set_note_locked(id, true);
+                state.borrow_mut().unlocked_notes.remove(&id);
+                bus.publish(SyncEvent::NoteLocked { note_id: id });
+                load_note_into_editor(&state, &wc, id);
+                refresh_notes_list(&state, &wc);
+            } else {
+                let state_auth = state.clone();
+                let wc_auth = wc.clone();
+                verify_system_password_async(move |res| {
+                    if res.is_ok() {
+                        let _ = state_auth.borrow().db.set_note_locked(id, false);
+                        state_auth.borrow_mut().unlocked_notes.remove(&id);
+                        load_note_into_editor(&state_auth, &wc_auth, id);
+                        refresh_notes_list(&state_auth, &wc_auth);
+                    } else {
+                        state_auth.borrow_mut().is_loading_note = true;
+                        wc_auth.lock_btn.set_active(true);
+                        state_auth.borrow_mut().is_loading_note = false;
+                    }
+                });
+            }
+        });
+    }
+
+    // Unlock Private Note button on the locked StatusPage
+    {
+        let state = state.clone();
+        let wc = w.clone();
+        w.unlock_note_btn.connect_clicked(move |_| {
+            let Some(note_id) = state.borrow().selected_note_id else {
+                return;
+            };
+            let state_auth = state.clone();
+            let wc_auth = wc.clone();
+            verify_system_password_async(move |res| {
+                if res.is_ok() {
+                    let db = state_auth.borrow().db.clone();
+                    if let Ok(Some(note)) = db.get_note(note_id) {
+                        if let Some(fid) = note.folder_id {
+                            state_auth.borrow_mut().unlocked_folders.insert(fid);
+                        }
+                    }
+                    state_auth.borrow_mut().unlocked_notes.insert(note_id);
+                    refresh_folders(&state_auth, &wc_auth);
+                    refresh_notes_list(&state_auth, &wc_auth);
+                    load_note_into_editor(&state_auth, &wc_auth, note_id);
+                }
+            });
         });
     }
 
@@ -950,6 +1085,18 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                 }
                 refresh_notes_list(&state, &wc);
             }
+            SyncEvent::NotePinned {
+                note_id,
+                is_pinned,
+                source_id,
+            } if *source_id != hub_src => {
+                if state.borrow().selected_note_id == Some(*note_id) {
+                    state.borrow_mut().is_loading_note = true;
+                    wc.pin_btn.set_active(*is_pinned);
+                    state.borrow_mut().is_loading_note = false;
+                }
+                refresh_notes_list(&state, &wc);
+            }
             SyncEvent::FocusNoteInHub { note_id } => {
                 load_note_into_editor(&state, &wc, *note_id);
                 wc.window.present();
@@ -1017,6 +1164,30 @@ fn load_note_into_editor(state: &Rc<RefCell<HubState>>, w: &HubWidgets, note_id:
         s.is_loading_note = true;
         s.selected_note_id = Some(note.id);
         s.selected_note_style = note.style.clone();
+    }
+
+    let is_folder_locked = note.folder_id.is_some_and(|fid| {
+        let folder_locked = db
+            .list_folders()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|f| f.id == fid)
+            .is_some_and(|f| f.is_locked);
+        folder_locked && !state.borrow().unlocked_folders.contains(&fid)
+    });
+    let is_note_locked = note.is_locked && !state.borrow().unlocked_notes.contains(&note.id);
+    let effectively_locked = is_note_locked || is_folder_locked;
+
+    w.lock_btn.set_active(note.is_locked);
+    w.pin_btn.set_active(note.is_pinned);
+    w.popout_btn.set_sensitive(!effectively_locked && !note.is_trashed);
+
+    if effectively_locked {
+        w.title_entry.set_text("");
+        w.text_view.buffer().set_text("");
+        w.editor_stack.set_visible_child_name("locked");
+        state.borrow_mut().is_loading_note = false;
+        return;
     }
 
     w.title_entry.set_text(&note.title);
@@ -1130,42 +1301,80 @@ fn refresh_notes_list(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         w.notes_list.remove(&child);
     }
 
-    let (db, filter, selected_id) = {
+    let (db, filter, selected_id, unlocked_notes, unlocked_folders) = {
         let s = state.borrow();
-        (s.db.clone(), s.filter, s.selected_note_id)
+        (
+            s.db.clone(),
+            s.filter,
+            s.selected_note_id,
+            s.unlocked_notes.clone(),
+            s.unlocked_folders.clone(),
+        )
     };
+    let locked_folder_ids: HashSet<i64> = db
+        .list_folders()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|f| f.is_locked && !unlocked_folders.contains(&f.id))
+        .map(|f| f.id)
+        .collect();
+    let note_folder_map: HashMap<i64, (bool, Option<i64>)> = db
+        .list_notes(filter)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|n| (n.id, (n.is_locked, n.folder_id)))
+        .collect();
     let query = w.search_entry.text().to_string();
 
     let items: Vec<NoteRowItem> = if !query.trim().is_empty() {
         db.search_notes(&query, matches!(filter, NoteFilter::Trash), 100)
             .unwrap_or_default()
             .into_iter()
-            .map(|h| NoteRowItem {
-                id: h.note_id,
-                title: h.title,
-                preview: h.snippet,
-                updated_at: h.updated_at,
-                is_pinned: h.is_pinned,
-                bg_color: h.bg_color,
+            .map(|h| {
+                let (nl, fid) = note_folder_map.get(&h.note_id).copied().unwrap_or((false, None));
+                let eff_locked = (nl && !unlocked_notes.contains(&h.note_id))
+                    || fid.is_some_and(|f| locked_folder_ids.contains(&f));
+                NoteRowItem {
+                    id: h.note_id,
+                    title: if eff_locked { "Private Note".into() } else { h.title },
+                    preview: if eff_locked {
+                        "🔒 Locked — authenticate to view".into()
+                    } else {
+                        h.snippet
+                    },
+                    updated_at: h.updated_at,
+                    is_pinned: h.is_pinned,
+                    is_locked_effective: eff_locked,
+                    bg_color: h.bg_color,
+                }
             })
             .collect()
     } else {
         db.list_notes(filter)
             .unwrap_or_default()
             .into_iter()
-            .map(|n: Note| NoteRowItem {
-                id: n.id,
-                title: n.title,
-                preview: n.plain_text.lines().next().unwrap_or("").to_string(),
-                updated_at: n.updated_at,
-                is_pinned: n.is_pinned,
-                bg_color: n.style.bg_color,
+            .map(|n: Note| {
+                let eff_locked = (n.is_locked && !unlocked_notes.contains(&n.id))
+                    || n.folder_id.is_some_and(|f| locked_folder_ids.contains(&f));
+                NoteRowItem {
+                    id: n.id,
+                    title: if eff_locked { "Private Note".into() } else { n.title },
+                    preview: if eff_locked {
+                        "🔒 Locked — authenticate to view".into()
+                    } else {
+                        n.plain_text.lines().next().unwrap_or("").to_string()
+                    },
+                    updated_at: n.updated_at,
+                    is_pinned: n.is_pinned,
+                    is_locked_effective: eff_locked,
+                    bg_color: n.style.bg_color,
+                }
             })
             .collect()
     };
 
     for item in items {
-        let row = build_note_card_row(&item);
+        let row = build_note_card_row(state, w, &item);
         w.notes_list.append(&row);
         if selected_id == Some(item.id) {
             w.notes_list.select_row(Some(&row));
@@ -1174,7 +1383,11 @@ fn refresh_notes_list(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
     state.borrow_mut().is_refreshing_list = false;
 }
 
-fn build_note_card_row(item: &NoteRowItem) -> gtk4::ListBoxRow {
+fn build_note_card_row(
+    state: &Rc<RefCell<HubState>>,
+    w: &HubWidgets,
+    item: &NoteRowItem,
+) -> gtk4::ListBoxRow {
     let hbox = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
     hbox.add_css_class("note-card");
 
@@ -1213,11 +1426,50 @@ fn build_note_card_row(item: &NoteRowItem) -> gtk4::ListBoxRow {
         .build();
     top.append(&title_lbl);
 
-    if item.is_pinned {
-        let pin = gtk4::Image::from_icon_name("view-pin-symbolic");
-        pin.set_pixel_size(14);
-        top.append(&pin);
+    if item.is_locked_effective {
+        let lock_icon = gtk4::Image::from_icon_name("changes-prevent-symbolic");
+        lock_icon.set_pixel_size(14);
+        top.append(&lock_icon);
     }
+
+    let pin_card_btn = gtk4::Button::builder()
+        .icon_name("view-pin-symbolic")
+        .tooltip_text(if item.is_pinned {
+            "Unpin Note"
+        } else {
+            "Pin Note to Top"
+        })
+        .css_classes(if item.is_pinned {
+            &["flat", "accent"][..]
+        } else {
+            &["flat", "dim-label"][..]
+        })
+        .build();
+    {
+        let state_p = state.clone();
+        let w_p = w.clone();
+        let nid = item.id;
+        let next_pinned = !item.is_pinned;
+        pin_card_btn.connect_clicked(move |_| {
+            let (db, bus, src_id) = {
+                let s = state_p.borrow();
+                (s.db.clone(), s.bus.clone(), s.hub_source_id)
+            };
+            let _ = db.set_note_pinned(nid, next_pinned);
+            bus.publish(SyncEvent::NotePinned {
+                note_id: nid,
+                is_pinned: next_pinned,
+                source_id: src_id,
+            });
+            if state_p.borrow().selected_note_id == Some(nid) {
+                state_p.borrow_mut().is_loading_note = true;
+                w_p.pin_btn.set_active(next_pinned);
+                state_p.borrow_mut().is_loading_note = false;
+            }
+            refresh_notes_list(&state_p, &w_p);
+        });
+    }
+    top.append(&pin_card_btn);
     vbox.append(&top);
 
     let preview_lbl = gtk4::Label::builder()
@@ -1253,13 +1505,79 @@ fn refresh_folders(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
     while let Some(child) = w.folders_list.first_child() {
         w.folders_list.remove(&child);
     }
-    let db = state.borrow().db.clone();
+    let (db, unlocked_folders) = {
+        let s = state.borrow();
+        (s.db.clone(), s.unlocked_folders.clone())
+    };
     for folder in db.list_folders().unwrap_or_default() {
+        let is_session_unlocked = unlocked_folders.contains(&folder.id);
         let row = adw::ActionRow::builder()
             .title(&folder.name)
             .name(folder.id.to_string())
             .build();
-        row.add_prefix(&gtk4::Image::from_icon_name("folder-symbolic"));
+        let prefix_icon = if folder.is_locked && !is_session_unlocked {
+            "changes-prevent-symbolic"
+        } else if folder.is_locked {
+            "changes-allow-symbolic"
+        } else {
+            "folder-symbolic"
+        };
+        row.add_prefix(&gtk4::Image::from_icon_name(prefix_icon));
+
+        let lock_folder_btn = gtk4::Button::builder()
+            .icon_name(if folder.is_locked {
+                "changes-prevent-symbolic"
+            } else {
+                "changes-allow-symbolic"
+            })
+            .tooltip_text(if folder.is_locked {
+                "Unlock Folder (Remove System Password Lock)"
+            } else {
+                "Lock Folder with System Password"
+            })
+            .css_classes(["flat"])
+            .valign(gtk4::Align::Center)
+            .build();
+        {
+            let state_f = state.clone();
+            let w_f = w.clone();
+            let fid = folder.id;
+            let currently_locked = folder.is_locked;
+            lock_folder_btn.connect_clicked(move |_| {
+                if !currently_locked {
+                    let db = state_f.borrow().db.clone();
+                    let _ = db.set_folder_locked(fid, true);
+                    state_f.borrow_mut().unlocked_folders.remove(&fid);
+                    if let Ok(notes) = db.list_notes(NoteFilter::Folder(fid)) {
+                        let bus = state_f.borrow().bus.clone();
+                        for n in notes {
+                            bus.publish(SyncEvent::NoteLocked { note_id: n.id });
+                        }
+                    }
+                    if let Some(sel) = state_f.borrow().selected_note_id {
+                        load_note_into_editor(&state_f, &w_f, sel);
+                    }
+                    refresh_folders(&state_f, &w_f);
+                    refresh_notes_list(&state_f, &w_f);
+                } else {
+                    let state_auth = state_f.clone();
+                    let w_auth = w_f.clone();
+                    verify_system_password_async(move |res| {
+                        if res.is_ok() {
+                            let db = state_auth.borrow().db.clone();
+                            let _ = db.set_folder_locked(fid, false);
+                            state_auth.borrow_mut().unlocked_folders.remove(&fid);
+                            if let Some(sel) = state_auth.borrow().selected_note_id {
+                                load_note_into_editor(&state_auth, &w_auth, sel);
+                            }
+                            refresh_folders(&state_auth, &w_auth);
+                            refresh_notes_list(&state_auth, &w_auth);
+                        }
+                    });
+                }
+            });
+        }
+        row.add_suffix(&lock_folder_btn);
         w.folders_list.append(&row);
     }
 }
