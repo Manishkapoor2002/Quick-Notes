@@ -4,3 +4,5 @@
 *.db-wal
 *.db-shm
 *.db-journal
+/docs/
+/specs/
