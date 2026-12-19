@@ -8,3 +8,7 @@ license.workspace = true
 notes-core.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+ksni.workspace = true
+ashpd.workspace = true
+futures-util.workspace = true
+gtk4.workspace = true
