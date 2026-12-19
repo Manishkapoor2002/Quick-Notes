@@ -3,10 +3,23 @@ name = "notes-ui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Fast, offline-first, zero-AI sticky and rich-text notes for Ubuntu"
 
 [[bin]]
 name = "quicknotes"
 path = "src/main.rs"
+
+[package.metadata.deb]
+maintainer = "Quick Notes Maintainers <quicknotes@users.noreply.github.com>"
+section = "utils"
+priority = "optional"
+depends = "$auto"
+assets = [
+    ["target/release/quicknotes", "usr/bin/quicknotes", "755"],
+    ["../../data/io.github.quicknotes.QuickNotes.desktop", "usr/share/applications/io.github.quicknotes.QuickNotes.desktop", "644"],
+    ["../../data/io.github.quicknotes.QuickNotes.svg", "usr/share/icons/hicolor/scalable/apps/io.github.quicknotes.QuickNotes.svg", "644"],
+    ["../../data/io.github.quicknotes.QuickNotes.metainfo.xml", "usr/share/metainfo/io.github.quicknotes.QuickNotes.metainfo.xml", "644"],
+]
 
 [features]
 default = []
