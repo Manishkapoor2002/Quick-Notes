@@ -1,1 +1,3 @@
-//! Ubuntu/Linux desktop integration layer (implemented in Phase 4).
+//! Ubuntu/Linux desktop integration layer.
+
+pub mod paths;
