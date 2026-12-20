@@ -65,6 +65,8 @@ fn crud_folders_tags_and_permissions() {
     // Tags
     let tag = handle.add_tag_to_note(note.id, "rust").unwrap();
     assert_eq!(handle.list_tags_for_note(note.id).unwrap().len(), 1);
+    assert_eq!(handle.list_tags().unwrap()[0].note_count, 1);
+    assert!(handle.delete_tag(tag.id).is_err());
     assert_eq!(handle.list_notes(NoteFilter::Tag(tag.id)).unwrap().len(), 1);
     assert_eq!(handle.list_notes(NoteFilter::Pinned).unwrap().len(), 1);
     assert_eq!(handle.list_notes(NoteFilter::Checklists).unwrap().len(), 1);
@@ -74,13 +76,18 @@ fn crud_folders_tags_and_permissions() {
     handle.set_note_trashed(note.id, true).unwrap();
     assert_eq!(handle.list_notes(NoteFilter::All).unwrap().len(), 0);
     assert_eq!(handle.list_notes(NoteFilter::Trash).unwrap().len(), 1);
+    assert_eq!(handle.list_tags().unwrap()[0].note_count, 0);
 
     handle.set_note_trashed(note.id, false).unwrap();
     assert_eq!(handle.list_notes(NoteFilter::All).unwrap().len(), 1);
+    assert_eq!(handle.list_tags().unwrap()[0].note_count, 1);
 
-    // Permanent delete
+    // Permanent delete & tag cleanup
     handle.delete_note_permanently(note.id).unwrap();
     assert!(handle.get_note(note.id).unwrap().is_none());
+    assert_eq!(handle.list_tags().unwrap()[0].note_count, 0);
+    handle.delete_tag(tag.id).unwrap();
+    assert!(handle.list_tags().unwrap().is_empty());
 }
 
 #[test]

@@ -21,6 +21,8 @@ pub struct Folder {
 pub struct Tag {
     pub id: i64,
     pub name: String,
+    #[serde(default)]
+    pub note_count: i64,
 }
 
 /// Per-note visual and typographic overrides (`None` inherits global default).

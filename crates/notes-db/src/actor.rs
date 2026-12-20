@@ -131,6 +131,10 @@ enum DbCommand {
     ListTags {
         reply: Reply<Vec<Tag>>,
     },
+    DeleteTag {
+        tag_id: i64,
+        reply: Reply<()>,
+    },
     ListTagsForNote {
         note_id: i64,
         reply: Reply<Vec<Tag>>,
@@ -554,6 +558,13 @@ fn run_actor_loop(
                 };
                 let _ = reply.send(res);
             }
+            DbCommand::DeleteTag { tag_id, reply } => {
+                let res = match conn.as_ref() {
+                    Some(c) => repo::delete_tag(c, tag_id),
+                    None => Err(DbError::ActorStopped),
+                };
+                let _ = reply.send(res);
+            }
             DbCommand::ListTagsForNote { note_id, reply } => {
                 let res = match conn.as_ref() {
                     Some(c) => repo::list_tags_for_note(c, note_id),
@@ -957,6 +968,10 @@ impl DbHandle {
 
     pub fn list_tags(&self) -> Result<Vec<Tag>, DbError> {
         self.call(|reply| DbCommand::ListTags { reply })
+    }
+
+    pub fn delete_tag(&self, tag_id: i64) -> Result<(), DbError> {
+        self.call(|reply| DbCommand::DeleteTag { tag_id, reply })
     }
 
     pub fn list_tags_for_note(&self, note_id: i64) -> Result<Vec<Tag>, DbError> {

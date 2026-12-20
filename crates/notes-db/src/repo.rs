@@ -547,6 +547,7 @@ pub fn get_or_create_tag(conn: &Connection, name: &str) -> Result<Tag, DbError> 
     Ok(Tag {
         id,
         name: name.to_string(),
+        note_count: 0,
     })
 }
 
@@ -572,14 +573,44 @@ pub fn remove_tag_from_note(
 }
 
 pub fn list_tags(conn: &Connection) -> Result<Vec<Tag>, DbError> {
-    let mut stmt = conn.prepare("SELECT id, name FROM tags ORDER BY name ASC")?;
+    let mut stmt = conn.prepare(
+        "SELECT t.id, t.name, COUNT(CASE WHEN n.is_trashed = 0 THEN 1 END) AS note_count
+         FROM tags t
+         LEFT JOIN note_tags nt ON nt.tag_id = t.id
+         LEFT JOIN notes n ON n.id = nt.note_id
+         GROUP BY t.id, t.name
+         ORDER BY t.name ASC",
+    )?;
     let rows = stmt.query_map([], |row| {
         Ok(Tag {
             id: row.get(0)?,
             name: row.get(1)?,
+            note_count: row.get(2)?,
         })
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+pub fn delete_tag(conn: &Connection, tag_id: i64) -> Result<(), DbError> {
+    let active_count: i64 = conn.query_row(
+        "SELECT COUNT(*)
+         FROM note_tags nt
+         INNER JOIN notes n ON n.id = nt.note_id
+         WHERE nt.tag_id = ?1 AND n.is_trashed = 0",
+        [tag_id],
+        |r| r.get(0),
+    )?;
+    if active_count > 0 {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+            Some(format!(
+                "Cannot delete tag while {active_count} note(s) are still associated with it"
+            )),
+        )
+        .into());
+    }
+    conn.execute("DELETE FROM tags WHERE id = ?1", [tag_id])?;
+    Ok(())
 }
 
 pub fn list_tags_for_note(conn: &Connection, note_id: i64) -> Result<Vec<Tag>, DbError> {
@@ -593,6 +624,7 @@ pub fn list_tags_for_note(conn: &Connection, note_id: i64) -> Result<Vec<Tag>, D
         Ok(Tag {
             id: row.get(0)?,
             name: row.get(1)?,
+            note_count: 0,
         })
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)

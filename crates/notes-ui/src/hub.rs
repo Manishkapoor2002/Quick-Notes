@@ -1090,6 +1090,8 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                     st_c.borrow_mut().selected_note_id = None;
                     wc_c.editor_stack.set_visible_child_name("empty");
                     refresh_notes_list(&st_c, &wc_c);
+                    refresh_tags(&st_c, &wc_c);
+                    refresh_tags(&st_c, &wc_c);
 
                     let toast = adw::Toast::builder()
                         .title("Moved to Trash")
@@ -1102,6 +1104,7 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                         let db_u = st_u.borrow().db.clone();
                         if db_u.set_note_trashed(id, false).is_ok() {
                             refresh_notes_list(&st_u, &wc_u);
+                            refresh_tags(&st_u, &wc_u);
                             load_note_into_editor(&st_u, &wc_u, id);
                         }
                     });
@@ -1126,6 +1129,7 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                 state.borrow_mut().selected_note_id = None;
                 wc.editor_stack.set_visible_child_name("empty");
                 refresh_notes_list(&state, &wc);
+                refresh_tags(&state, &wc);
             }
         });
     }
@@ -1148,6 +1152,7 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                     st_c.borrow_mut().selected_note_id = None;
                     wc_c.editor_stack.set_visible_child_name("empty");
                     refresh_notes_list(&st_c, &wc_c);
+                    refresh_tags(&st_c, &wc_c);
                 });
             }
         });
@@ -1189,6 +1194,7 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                     wc.editor_stack.set_visible_child_name("empty");
                     refresh_folders(&state, &wc);
                     refresh_notes_list(&state, &wc);
+                    refresh_tags(&state, &wc);
                 };
                 if has_locked_trashed {
                     let state_auth = state.clone();
@@ -2419,6 +2425,7 @@ fn build_note_card_row(
                         clear_editor_to_empty(&state_r, &w_r);
                     }
                     refresh_notes_list(&state_r, &w_r);
+                    refresh_tags(&state_r, &w_r);
                 }
             });
         }
@@ -2472,6 +2479,7 @@ fn build_note_card_row(
                     clear_editor_to_empty(&st_c, &w_c);
                 }
                 refresh_notes_list(&st_c, &w_c);
+                refresh_tags(&st_c, &w_c);
             });
         });
     }
@@ -2620,6 +2628,7 @@ fn build_trashed_folder_row(
                     refresh_folders(&st_c, &w_c);
                     refresh_tags(&st_c, &w_c);
                     refresh_notes_list(&st_c, &w_c);
+                refresh_tags(&st_c, &w_c);
                 }
             });
         });
@@ -2813,6 +2822,37 @@ fn refresh_tags(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
             .use_markup(false)
             .name(tag.id.to_string())
             .build();
+        let count_lbl = gtk4::Label::builder()
+            .label(tag.note_count.to_string())
+            .css_classes(["dim-label", "caption"])
+            .valign(gtk4::Align::Center)
+            .tooltip_text(format!("{} note(s) with this tag", tag.note_count))
+            .build();
+        row.add_suffix(&count_lbl);
+
+        if tag.note_count == 0 {
+            let del_btn = gtk4::Button::builder()
+                .icon_name("user-trash-symbolic")
+                .css_classes(["flat", "circular", "destructive-action"])
+                .valign(gtk4::Align::Center)
+                .tooltip_text("Delete unused tag")
+                .build();
+            let st_c = state.clone();
+            let w_c = w.clone();
+            let tag_id = tag.id;
+            del_btn.connect_clicked(move |_| {
+                let db = st_c.borrow().db.clone();
+                if db.delete_tag(tag_id).is_ok() {
+                    let was_active = st_c.borrow().filter == NoteFilter::Tag(tag_id);
+                    if was_active {
+                        switch_section_filter(&st_c, &w_c, NoteFilter::All);
+                    }
+                    refresh_tags(&st_c, &w_c);
+                }
+            });
+            row.add_suffix(&del_btn);
+        }
+
         w.tags_list.append(&row);
     }
 }
