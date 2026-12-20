@@ -933,7 +933,13 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                 app_id,
                 &hk,
                 Rc::new(move || {
-                    s_res.borrow_mut().selected_note_id = None;
+                    {
+                        let mut s = s_res.borrow_mut();
+                        s.selected_note_id = None;
+                        s.unlocked_notes.clear();
+                        s.unlocked_folders.clear();
+                        s.sticky_mgr.close_all();
+                    }
                     w_res.editor_stack.set_visible_child_name("empty");
                     refresh_folders(&s_res, &w_res);
                     refresh_tags(&s_res, &w_res);
