@@ -71,6 +71,7 @@ struct HubState {
     unlocked_folders: HashSet<i64>,
     is_loading_note: bool,
     is_refreshing_list: bool,
+    is_refreshing_folders: bool,
     editor_mode: EditorMode,
     dirty_note: Option<(i64, String, RichDoc)>,
     debounce_source: Option<glib::SourceId>,
@@ -539,6 +540,7 @@ pub fn build_main_hub(
         unlocked_folders: HashSet::new(),
         is_loading_note: false,
         is_refreshing_list: false,
+        is_refreshing_folders: false,
         editor_mode: EditorMode::Rich,
         dirty_note: None,
         debounce_source: None,
@@ -671,6 +673,9 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         let state = state.clone();
         let wc = w.clone();
         w.folders_list.connect_row_selected(move |_, row| {
+            if state.borrow().is_refreshing_folders {
+                return;
+            }
             let Some(row) = row else { return };
             wc.sidebar_list.unselect_all();
             wc.tags_list.unselect_all();
@@ -693,8 +698,10 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                     verify_system_password_async(move |res| {
                         if res.is_ok() {
                             state_auth.borrow_mut().unlocked_folders.insert(folder_id);
-                            refresh_folders(&state_auth, &wc_auth);
+                            wc_auth.sidebar_list.unselect_all();
+                            wc_auth.tags_list.unselect_all();
                             switch_section_filter(&state_auth, &wc_auth, NoteFilter::Folder(folder_id));
+                            refresh_folders(&state_auth, &wc_auth);
                         } else {
                             wc_auth.folders_list.unselect_all();
                         }
@@ -2393,13 +2400,19 @@ fn build_trashed_folder_row(
 }
 
 fn refresh_folders(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
+    state.borrow_mut().is_refreshing_folders = true;
     while let Some(child) = w.folders_list.first_child() {
         w.folders_list.remove(&child);
     }
-    let (db, unlocked_folders) = {
+    let (db, unlocked_folders, active_folder_id) = {
         let s = state.borrow();
-        (s.db.clone(), s.unlocked_folders.clone())
+        let active_fid = match s.filter {
+            NoteFilter::Folder(fid) => Some(fid),
+            _ => None,
+        };
+        (s.db.clone(), s.unlocked_folders.clone(), active_fid)
     };
+    let mut selected_row: Option<gtk4::ListBoxRow> = None;
     for folder in db.list_folders().unwrap_or_default() {
         let is_session_unlocked = unlocked_folders.contains(&folder.id);
         let row = adw::ActionRow::builder()
@@ -2459,11 +2472,10 @@ fn refresh_folders(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                             let db = state_auth.borrow().db.clone();
                             let _ = db.set_folder_locked(fid, false);
                             state_auth.borrow_mut().unlocked_folders.remove(&fid);
-                            if let Some(sel) = state_auth.borrow().selected_note_id {
-                                load_note_into_editor(&state_auth, &w_auth, sel);
-                            }
+                            w_auth.sidebar_list.unselect_all();
+                            w_auth.tags_list.unselect_all();
+                            switch_section_filter(&state_auth, &w_auth, NoteFilter::Folder(fid));
                             refresh_folders(&state_auth, &w_auth);
-                            refresh_notes_list(&state_auth, &w_auth);
                         }
                     });
                 }
@@ -2545,7 +2557,14 @@ fn refresh_folders(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         }
         row.add_suffix(&delete_folder_btn);
         w.folders_list.append(&row);
+        if active_folder_id == Some(folder.id) {
+            selected_row = Some(row.upcast::<gtk4::ListBoxRow>());
+        }
     }
+    if let Some(r) = selected_row {
+        w.folders_list.select_row(Some(&r));
+    }
+    state.borrow_mut().is_refreshing_folders = false;
 }
 
 fn refresh_tags(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
