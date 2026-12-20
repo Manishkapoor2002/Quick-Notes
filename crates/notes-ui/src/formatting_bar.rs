@@ -53,7 +53,7 @@ pub fn build_formatting_bar(
         "Strikethrough (Ctrl+Shift+X)",
         TAG_STRIKETHROUGH,
     );
-    add_inline_btn("code-context-symbolic", "Inline Code", TAG_CODE);
+    add_inline_btn("text-x-generic-symbolic", "Inline Code", TAG_CODE);
 
     bar.append(&gtk4::Separator::new(gtk4::Orientation::Vertical));
 
@@ -68,6 +68,7 @@ pub fn build_formatting_bar(
     ] {
         let b = gtk4::Button::builder()
             .label(label)
+            .tooltip_text(format!("Apply {label}"))
             .css_classes(["flat"])
             .build();
         let tv = text_view.clone();
@@ -146,6 +147,7 @@ pub fn build_formatting_bar(
     ] {
         let b = gtk4::Button::builder()
             .label(name)
+            .tooltip_text(format!("Highlight selection in {name}"))
             .css_classes(["flat"])
             .build();
         let tv = text_view.clone();
@@ -163,7 +165,7 @@ pub fn build_formatting_bar(
         hl_box.append(&b);
     }
     let hl_btn = gtk4::MenuButton::builder()
-        .icon_name("format-text-highlight-symbolic")
+        .icon_name("applications-graphics-symbolic")
         .tooltip_text("Highlight Color")
         .popover(&hl_pop)
         .css_classes(["flat"])

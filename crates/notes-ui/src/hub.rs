@@ -83,6 +83,9 @@ struct HubWidgets {
     text_view: gtk4::TextView,
     pin_btn: gtk4::ToggleButton,
     lock_btn: gtk4::ToggleButton,
+    move_folder_btn: gtk4::MenuButton,
+    move_folder_pop_box: gtk4::Box,
+    move_folder_pop: gtk4::Popover,
     appearance_btn: gtk4::MenuButton,
     add_tag_btn: gtk4::Button,
     popout_btn: gtk4::Button,
@@ -214,18 +217,22 @@ pub fn build_main_hub(
     let export_pop = gtk4::Popover::builder().child(&export_pop_box).build();
     let export_md_btn = gtk4::Button::builder()
         .label("Export Note (.md)")
+        .tooltip_text("Export current note as a Markdown (.md) file")
         .css_classes(["flat"])
         .build();
     let export_txt_btn = gtk4::Button::builder()
         .label("Export Note (.txt)")
+        .tooltip_text("Export current note as a plain text (.txt) file")
         .css_classes(["flat"])
         .build();
     let export_zip_btn = gtk4::Button::builder()
         .label("Export All Notes (.zip)")
+        .tooltip_text("Export all unlocked notes as a ZIP archive")
         .css_classes(["flat"])
         .build();
     let import_btn = gtk4::Button::builder()
         .label("Import (.md / .txt)")
+        .tooltip_text("Import a Markdown or text file as a new note")
         .css_classes(["flat"])
         .build();
     for b in [&export_md_btn, &export_txt_btn, &export_zip_btn, &import_btn] {
@@ -285,8 +292,20 @@ pub fn build_main_hub(
         .tooltip_text("Pin Note")
         .build();
     let add_tag_btn = gtk4::Button::builder()
-        .icon_name("tag-new-symbolic")
-        .tooltip_text("Add Tag")
+        .icon_name("tag-symbolic")
+        .tooltip_text("Add Tag to Note")
+        .build();
+    let move_folder_pop_box = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(2)
+        .build();
+    let move_folder_pop = gtk4::Popover::builder()
+        .child(&move_folder_pop_box)
+        .build();
+    let move_folder_btn = gtk4::MenuButton::builder()
+        .icon_name("folder-symbolic")
+        .tooltip_text("Move Note to Folder")
+        .popover(&move_folder_pop)
         .build();
     let appearance_btn = gtk4::MenuButton::builder()
         .icon_name("color-select-symbolic")
@@ -318,6 +337,7 @@ pub fn build_main_hub(
 
     editor_header.pack_start(&pin_btn);
     editor_header.pack_start(&lock_btn);
+    editor_header.pack_start(&move_folder_btn);
     editor_header.pack_start(&add_tag_btn);
     editor_header.pack_start(&appearance_btn);
     editor_header.pack_start(&popout_btn);
@@ -460,6 +480,9 @@ pub fn build_main_hub(
         text_view: text_view.clone(),
         pin_btn,
         lock_btn,
+        move_folder_btn,
+        move_folder_pop_box,
+        move_folder_pop,
         appearance_btn: appearance_btn.clone(),
         add_tag_btn,
         popout_btn,
@@ -910,6 +933,97 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         });
     }
 
+    // Move Note to Folder popover
+    {
+        let state = state.clone();
+        let wc = w.clone();
+        w.move_folder_pop.connect_visible_notify(move |pop| {
+            if !pop.is_visible() {
+                return;
+            }
+            while let Some(child) = wc.move_folder_pop_box.first_child() {
+                wc.move_folder_pop_box.remove(&child);
+            }
+            if is_selected_note_locked(&state) {
+                return;
+            }
+            let (db, note_id, unlocked_folders) = {
+                let s = state.borrow();
+                (s.db.clone(), s.selected_note_id, s.unlocked_folders.clone())
+            };
+            let Some(note_id) = note_id else { return };
+            let Ok(Some(note)) = db.get_note(note_id) else {
+                return;
+            };
+            let folders = db.list_folders().unwrap_or_default();
+            let current_fid = note.folder_id;
+            let source_locked = current_fid.is_some_and(|cfid| {
+                folders.iter().any(|f| f.id == cfid && f.is_locked)
+                    && !unlocked_folders.contains(&cfid)
+            });
+
+            let mut targets: Vec<(Option<i64>, String, bool)> = vec![(
+                None,
+                if current_fid.is_none() {
+                    "✓ All Notes (Unfiled)".to_string()
+                } else {
+                    "All Notes (Unfiled)".to_string()
+                },
+                false,
+            )];
+            for f in &folders {
+                let check = if current_fid == Some(f.id) { "✓ " } else { "" };
+                let lock = if f.is_locked { "🔒 " } else { "" };
+                let target_locked = f.is_locked && !unlocked_folders.contains(&f.id);
+                targets.push((
+                    Some(f.id),
+                    format!("{check}{lock}{}", f.name),
+                    target_locked,
+                ));
+            }
+
+            for (target_fid, label, target_locked) in targets {
+                let btn = gtk4::Button::builder()
+                    .label(&label)
+                    .halign(gtk4::Align::Fill)
+                    .tooltip_text("Move note to this location")
+                    .css_classes(["flat"])
+                    .build();
+                let st_c = state.clone();
+                let wc_c = wc.clone();
+                let pop_c = pop.clone();
+                let needs_auth = source_locked || target_locked;
+                btn.connect_clicked(move |_| {
+                    pop_c.popdown();
+                    let do_move = move |st_m: Rc<RefCell<HubState>>, wc_m: HubWidgets| {
+                        let db_m = st_m.borrow().db.clone();
+                        if db_m.set_note_folder(note_id, target_fid).is_ok() {
+                            if let Some(tfid) = target_fid {
+                                if target_locked {
+                                    st_m.borrow_mut().unlocked_folders.insert(tfid);
+                                }
+                            }
+                            refresh_folders(&st_m, &wc_m);
+                            refresh_notes_list(&st_m, &wc_m);
+                        }
+                    };
+                    if needs_auth {
+                        let st_a = st_c.clone();
+                        let wc_a = wc_c.clone();
+                        verify_system_password_async(move |res| {
+                            if res.is_ok() {
+                                do_move(st_a, wc_a);
+                            }
+                        });
+                    } else {
+                        do_move(st_c.clone(), wc_c.clone());
+                    }
+                });
+                wc.move_folder_pop_box.append(&btn);
+            }
+        });
+    }
+
     // Theme toggle (single-click Light <-> Dark) & Preferences
     {
         let state = state.clone();
@@ -1320,6 +1434,7 @@ fn load_note_into_editor(state: &Rc<RefCell<HubState>>, w: &HubWidgets, note_id:
     w.pin_btn.set_active(note.is_pinned);
     w.popout_btn.set_sensitive(!effectively_locked && !note.is_trashed);
     w.pin_btn.set_sensitive(!effectively_locked);
+    w.move_folder_btn.set_sensitive(!effectively_locked && !note.is_trashed);
     w.add_tag_btn.set_sensitive(!effectively_locked);
     w.appearance_btn.set_sensitive(!effectively_locked);
     w.trash_btn.set_sensitive(!effectively_locked);
@@ -1671,6 +1786,35 @@ fn build_note_card_row(
         });
     }
     top.append(&pin_card_btn);
+
+    let trash_card_btn = gtk4::Button::builder()
+        .icon_name("user-trash-symbolic")
+        .tooltip_text("Move Note to Trash")
+        .css_classes(["flat", "dim-label"])
+        .build();
+    {
+        let state_t = state.clone();
+        let w_t = w.clone();
+        let nid = item.id;
+        trash_card_btn.set_sensitive(!item.is_locked_effective);
+        let locked_card = item.is_locked_effective;
+        trash_card_btn.connect_clicked(move |_| {
+            if locked_card {
+                return;
+            }
+            let (db, bus) = {
+                let s = state_t.borrow();
+                (s.db.clone(), s.bus.clone())
+            };
+            let _ = db.set_note_trashed(nid, true);
+            bus.publish(SyncEvent::NoteTrashed { note_id: nid });
+            if state_t.borrow().selected_note_id == Some(nid) {
+                clear_editor_to_empty(&state_t, &w_t);
+            }
+            refresh_notes_list(&state_t, &w_t);
+        });
+    }
+    top.append(&trash_card_btn);
     vbox.append(&top);
 
     let preview_lbl = gtk4::Label::builder()
