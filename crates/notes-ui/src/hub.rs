@@ -489,22 +489,20 @@ pub fn build_main_hub(
         .child(&content_paned)
         .build();
 
-    let split_view = adw::NavigationSplitView::builder()
+    let split_view = adw::OverlaySplitView::builder()
         .sidebar(&sidebar_page)
         .content(&content_page)
         .min_sidebar_width(210.0)
         .max_sidebar_width(280.0)
+        .show_sidebar(true)
+        .collapsed(false)
         .build();
 
     window.set_content(Some(&split_view));
     {
         let sv = split_view.clone();
         sidebar_toggle_btn.connect_clicked(move |_| {
-            let next_collapsed = !sv.is_collapsed();
-            sv.set_collapsed(next_collapsed);
-            if next_collapsed {
-                sv.set_show_content(true);
-            }
+            sv.set_show_sidebar(!sv.shows_sidebar());
         });
     }
     {
@@ -512,11 +510,7 @@ pub fn build_main_hub(
         let f9_ctrl = gtk4::EventControllerKey::new();
         f9_ctrl.connect_key_pressed(move |_, key, _, _| {
             if key == gdk::Key::F9 {
-                let next_collapsed = !sv.is_collapsed();
-                sv.set_collapsed(next_collapsed);
-                if next_collapsed {
-                    sv.set_show_content(true);
-                }
+                sv.set_show_sidebar(!sv.shows_sidebar());
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
