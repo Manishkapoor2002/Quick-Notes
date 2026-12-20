@@ -103,7 +103,7 @@ pub fn show_delete_folder_dialog(
 ) {
     let dialog = adw::AlertDialog::builder()
         .heading(format!("Delete Folder \"{folder_name}\"?"))
-        .body("Notes inside this folder will be kept and moved to All Notes.")
+        .body("All notes inside this folder (including pinned, checklist, and tagged notes) will be permanently deleted.")
         .build();
 
     dialog.add_response("cancel", "Cancel");

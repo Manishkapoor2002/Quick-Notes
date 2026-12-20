@@ -2267,14 +2267,28 @@ fn refresh_folders(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                 let w_c = w_d.clone();
                 let win = w_d.window.clone();
                 let perform_delete = move |state_x: Rc<RefCell<HubState>>, w_x: HubWidgets| {
-                    let (db, was_viewing_deleted) = {
+                    let (db, bus, was_viewing_deleted, current_sel) = {
                         let mut s = state_x.borrow_mut();
                         s.unlocked_folders.remove(&fid);
                         let viewing = matches!(s.filter, NoteFilter::Folder(id) if id == fid);
-                        (s.db.clone(), viewing)
+                        (s.db.clone(), s.bus.clone(), viewing, s.selected_note_id)
                     };
+                    let folder_note_ids: Vec<i64> = db
+                        .list_notes(NoteFilter::Folder(fid))
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|n| n.id)
+                        .collect();
                     if db.delete_folder(fid).is_ok() {
+                        for nid in &folder_note_ids {
+                            state_x.borrow_mut().unlocked_notes.remove(nid);
+                            bus.publish(SyncEvent::NoteTrashed { note_id: *nid });
+                        }
+                        if current_sel.is_some_and(|sel| folder_note_ids.contains(&sel)) {
+                            clear_editor_to_empty(&state_x, &w_x);
+                        }
                         refresh_folders(&state_x, &w_x);
+                        refresh_tags(&state_x, &w_x);
                         if was_viewing_deleted {
                             if let Some(first) = w_x.sidebar_list.row_at_index(0) {
                                 w_x.sidebar_list.select_row(Some(&first));
