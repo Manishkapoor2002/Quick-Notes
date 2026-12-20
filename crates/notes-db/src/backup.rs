@@ -88,6 +88,50 @@ pub fn verify_backup_file(
     Ok(user_version)
 }
 
+/// Reads a read-only summary `(note_count, folder_count, note_titles_with_lock_flag)`
+/// from an uncompressed `.db` backup file. Locked notes/folders have their titles masked.
+pub fn inspect_backup_summary(path: &Path) -> Result<(i64, i64, Vec<(String, bool)>), DbError> {
+    if path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with(".gz"))
+    {
+        return Err(DbError::Io(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Compressed backup preview not supported inline",
+        )));
+    }
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    #[cfg(feature = "encryption")]
+    {
+        let key = crate::crypto::get_or_create_db_key()?;
+        let escaped_key = key.replace('\'', "''");
+        conn.execute_batch(&format!("PRAGMA key = '{escaped_key}';"))?;
+    }
+
+    let note_count: i64 =
+        conn.query_row("SELECT COUNT(*) FROM notes WHERE is_trashed = 0;", [], |r| r.get(0))?;
+    let folder_count: i64 = conn.query_row("SELECT COUNT(*) FROM folders;", [], |r| r.get(0))?;
+
+    let mut stmt = conn.prepare(
+        "SELECT
+            CASE WHEN n.is_locked = 1 OR EXISTS(SELECT 1 FROM folders f WHERE f.id = n.folder_id AND f.is_locked = 1)
+                 THEN 'Private Note (Locked)'
+                 WHEN TRIM(n.title) = '' THEN 'Untitled Note'
+                 ELSE n.title END,
+            (n.is_locked = 1 OR EXISTS(SELECT 1 FROM folders f WHERE f.id = n.folder_id AND f.is_locked = 1)) AS eff_locked
+         FROM notes n
+         WHERE n.is_trashed = 0
+         ORDER BY n.updated_at DESC
+         LIMIT 50",
+    )?;
+    let titles = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0)))?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok((note_count, folder_count, titles))
+}
+
 /// Tier 1: Hot online backup using `rusqlite::backup::Backup` (100 pages/step).
 pub fn run_interval_backup(conn: &Connection, backup_root: &Path) -> Result<PathBuf, DbError> {
     let interval_dir = backup_root.join("interval");
