@@ -148,3 +148,39 @@ pub enum AppTheme {
     Light,
     Dark,
 }
+
+/// Customizable keyboard shortcuts stored in `app_settings` (`"keyboard_shortcuts"`).
+/// Uses GTK-style accelerator syntax such as `"<Ctrl>b"`, `"<Ctrl><Shift>x"`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShortcutConfig {
+    pub new_note: String,
+    pub search: String,
+    pub bold: String,
+    pub italic: String,
+    pub underline: String,
+    pub strikethrough: String,
+    pub checklist: String,
+    pub bullet_list: String,
+    pub numbered_list: String,
+    pub cut: String,
+    pub redo: String,
+}
+
+impl Default for ShortcutConfig {
+    fn default() -> Self {
+        Self {
+            new_note: "<Ctrl>n".into(),
+            search: "<Ctrl>f".into(),
+            bold: "<Ctrl>b".into(),
+            italic: "<Ctrl>i".into(),
+            underline: "<Ctrl>u".into(),
+            strikethrough: "<Ctrl><Shift>x".into(),
+            checklist: "<Ctrl><Shift>c".into(),
+            bullet_list: "<Ctrl><Shift>l".into(),
+            numbered_list: "<Ctrl><Shift>o".into(),
+            cut: "<Ctrl>x".into(),
+            redo: "<Ctrl>y".into(),
+        }
+    }
+}

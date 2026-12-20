@@ -6,12 +6,13 @@ use gtk4::gdk;
 use gtk4::pango;
 use gtk4::prelude::*;
 use libadwaita as adw;
-use notes_core::{AppTheme, NoteStyle};
+use notes_core::{AppTheme, NoteStyle, ShortcutConfig};
 use notes_db::DbHandle;
 use notes_desktop::autostart;
 use notes_desktop::shortcuts::HotkeyStatus;
 
 use crate::backup_ui::build_backups_preferences_page;
+use crate::formatting_bar::save_shortcut_config;
 use crate::rich_codec::TAG_LINE_HEIGHT;
 
 /// Curated light/dark-adaptive note surface presets: (Name, Light Hex, Dark Hex).
@@ -303,6 +304,7 @@ pub fn show_preferences_dialog(
     db: DbHandle,
     app_id: &str,
     hotkey_status: &Rc<RefCell<HotkeyStatus>>,
+    shortcuts: Rc<RefCell<ShortcutConfig>>,
     on_restored: Rc<dyn Fn()>,
 ) {
     let dialog = adw::PreferencesDialog::builder()
@@ -430,8 +432,104 @@ pub fn show_preferences_dialog(
     desktop_page.add(&tray_group);
     dialog.add(&desktop_page);
 
+    let shortcuts_page = build_shortcuts_preferences_page(&db, shortcuts);
+    dialog.add(&shortcuts_page);
+
     let backups_page = build_backups_preferences_page(parent, db, on_restored);
     dialog.add(&backups_page);
 
     dialog.present(Some(parent));
+}
+
+fn build_shortcuts_preferences_page(
+    db: &DbHandle,
+    shortcuts: Rc<RefCell<ShortcutConfig>>,
+) -> adw::PreferencesPage {
+    let page = adw::PreferencesPage::builder()
+        .title("Shortcuts")
+        .icon_name("input-keyboard-symbolic")
+        .build();
+
+    let group = adw::PreferencesGroup::builder()
+        .title("Keyboard Shortcuts")
+        .description("Use GTK accelerator syntax (e.g. <Ctrl>b, <Ctrl><Shift>x). Changes apply immediately.")
+        .build();
+
+    let reset_btn = gtk4::Button::builder()
+        .label("Reset Defaults")
+        .valign(gtk4::Align::Center)
+        .build();
+    group.set_header_suffix(Some(&reset_btn));
+
+    let entries: Rc<RefCell<Vec<adw::EntryRow>>> = Rc::new(RefCell::new(Vec::new()));
+    let fields: Vec<(&'static str, fn(&mut ShortcutConfig) -> &mut String)> = vec![
+        ("New Note", |c| &mut c.new_note),
+        ("Search Notes", |c| &mut c.search),
+        ("Bold", |c| &mut c.bold),
+        ("Italic", |c| &mut c.italic),
+        ("Underline", |c| &mut c.underline),
+        ("Strikethrough", |c| &mut c.strikethrough),
+        ("Checklist", |c| &mut c.checklist),
+        ("Bulleted List", |c| &mut c.bullet_list),
+        ("Numbered List", |c| &mut c.numbered_list),
+        ("Cut", |c| &mut c.cut),
+        ("Redo", |c| &mut c.redo),
+    ];
+
+    for (title, accessor) in &fields {
+        let current_val = {
+            let mut cfg = shortcuts.borrow().clone();
+            accessor(&mut cfg).clone()
+        };
+        let row = adw::EntryRow::builder()
+            .title(*title)
+            .text(&current_val)
+            .build();
+        let sc = shortcuts.clone();
+        let db_c = db.clone();
+        let acc = *accessor;
+        row.connect_changed(move |r| {
+            let val = r.text().trim().to_string();
+            if gtk4::accelerator_parse(&val).is_some() {
+                r.remove_css_class("error");
+                let mut cfg = sc.borrow_mut();
+                *acc(&mut cfg) = val;
+                save_shortcut_config(&db_c, &cfg);
+            } else {
+                r.add_css_class("error");
+            }
+        });
+        group.add(&row);
+        entries.borrow_mut().push(row);
+    }
+
+    {
+        let sc = shortcuts.clone();
+        let db_c = db.clone();
+        let entries_c = entries.clone();
+        reset_btn.connect_clicked(move |_| {
+            let defaults = ShortcutConfig::default();
+            *sc.borrow_mut() = defaults.clone();
+            save_shortcut_config(&db_c, &defaults);
+            let default_vals = [
+                defaults.new_note,
+                defaults.search,
+                defaults.bold,
+                defaults.italic,
+                defaults.underline,
+                defaults.strikethrough,
+                defaults.checklist,
+                defaults.bullet_list,
+                defaults.numbered_list,
+                defaults.cut,
+                defaults.redo,
+            ];
+            for (row, val) in entries_c.borrow().iter().zip(default_vals.iter()) {
+                row.set_text(val);
+            }
+        });
+    }
+
+    page.add(&group);
+    page
 }

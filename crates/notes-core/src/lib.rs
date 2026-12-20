@@ -11,7 +11,8 @@ pub use export::{
 };
 pub use fts::sanitize_fts5_query;
 pub use models::{
-    AppTheme, BackupPolicy, Folder, NewNote, Note, NoteFilter, NoteStyle, SearchHit, Tag,
+    AppTheme, BackupPolicy, Folder, NewNote, Note, NoteFilter, NoteStyle, SearchHit,
+    ShortcutConfig, Tag,
 };
 pub use rich_doc::{Block, BlockType, Mark, RICH_DOC_VERSION, RichDoc, Span};
 pub use utf8::{

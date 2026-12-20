@@ -10,8 +10,8 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use notes_core::{
-    AppTheme, BackupPolicy, NewNote, Note, NoteFilter, NoteStyle, RichDoc, export_notes_to_zip,
-    markdown_to_rich_doc, rich_doc_to_markdown, rich_doc_to_plain_text,
+    AppTheme, BackupPolicy, NewNote, Note, NoteFilter, NoteStyle, RichDoc, ShortcutConfig,
+    export_notes_to_zip, markdown_to_rich_doc, rich_doc_to_markdown, rich_doc_to_plain_text,
 };
 use notes_db::DbHandle;
 use notes_desktop::auth::verify_system_password_async;
@@ -19,7 +19,9 @@ use notes_desktop::shortcuts::HotkeyStatus;
 
 use crate::appearance::{apply_note_style, build_appearance_popover, show_preferences_dialog};
 use crate::dialogs::{show_add_tag_dialog, show_empty_trash_dialog, show_new_folder_dialog};
-use crate::formatting_bar::{attach_editor_shortcuts, build_formatting_bar};
+use crate::formatting_bar::{
+    attach_editor_shortcuts, build_formatting_bar, load_shortcut_config, matches_shortcut,
+};
 use crate::rich_codec::{create_tag_table, extract_rich_doc, load_rich_doc};
 use crate::sticky::StickyManager;
 use crate::sync_bus::{SyncBus, SyncEvent};
@@ -41,6 +43,7 @@ struct HubState {
     sticky_mgr: StickyManager,
     app_id: &'static str,
     hotkey_status: Rc<RefCell<HotkeyStatus>>,
+    shortcuts: Rc<RefCell<ShortcutConfig>>,
     is_quitting: Rc<RefCell<bool>>,
     hub_source_id: u64,
     filter: NoteFilter,
@@ -403,6 +406,7 @@ pub fn build_main_hub(
     window.set_content(Some(&split_view));
 
     let hub_source_id = bus.next_source_id();
+    let shortcuts = Rc::new(RefCell::new(load_shortcut_config(&db)));
     let state = Rc::new(RefCell::new(HubState {
         app: app.clone(),
         db,
@@ -410,6 +414,7 @@ pub fn build_main_hub(
         sticky_mgr,
         app_id,
         hotkey_status,
+        shortcuts: shortcuts.clone(),
         is_quitting,
         hub_source_id,
         filter: NoteFilter::All,
@@ -467,7 +472,7 @@ pub fn build_main_hub(
     let fmt_bar = build_formatting_bar(&text_view, on_checklist_toggled.clone());
     editor_vbox.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
     editor_vbox.append(&fmt_bar);
-    attach_editor_shortcuts(&text_view, on_checklist_toggled);
+    attach_editor_shortcuts(&text_view, on_checklist_toggled, shortcuts);
 
     // Note Appearance Popover
     {
@@ -928,9 +933,9 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         let wc = w.clone();
         let win = w.window.clone();
         w.prefs_btn.connect_clicked(move |_| {
-            let (db, app_id, hk) = {
+            let (db, app_id, hk, sc) = {
                 let s = state.borrow();
-                (s.db.clone(), s.app_id, s.hotkey_status.clone())
+                (s.db.clone(), s.app_id, s.hotkey_status.clone(), s.shortcuts.clone())
             };
             let s_res = state.clone();
             let w_res = wc.clone();
@@ -940,6 +945,7 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                 db,
                 app_id,
                 &hk,
+                sc,
                 Rc::new(move || {
                     {
                         let mut s = s_res.borrow_mut();
@@ -1147,24 +1153,20 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         });
     }
 
-    // Keyboard shortcuts (Ctrl+N, Ctrl+F)
+    // Keyboard shortcuts (New Note, Search)
     {
         let state = state.clone();
         let wc = w.clone();
         let key_ctrl = gtk4::EventControllerKey::new();
         key_ctrl.connect_key_pressed(move |_, key, _, mods| {
-            if mods.contains(gdk::ModifierType::CONTROL_MASK) {
-                match key {
-                    gdk::Key::n | gdk::Key::N => {
-                        create_and_select_note(&state, &wc);
-                        return glib::Propagation::Stop;
-                    }
-                    gdk::Key::f | gdk::Key::F => {
-                        wc.search_entry.grab_focus();
-                        return glib::Propagation::Stop;
-                    }
-                    _ => {}
-                }
+            let cfg = state.borrow().shortcuts.borrow().clone();
+            if matches_shortcut(key, mods, &cfg.new_note) {
+                create_and_select_note(&state, &wc);
+                return glib::Propagation::Stop;
+            }
+            if matches_shortcut(key, mods, &cfg.search) {
+                wc.search_entry.grab_focus();
+                return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
         });
