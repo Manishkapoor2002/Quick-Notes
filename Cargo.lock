@@ -110,6 +110,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "async-fs"
+version = "2.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f319ad0f5af5f8636ef319f7402fabb05ebb7aedcefe74dc62364280c24a7a6"
+dependencies = [
+ "async-lock",
+ "blocking",
+ "futures-lite",
+]
+
+[[package]]
 name = "async-io"
 version = "2.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1291,6 +1302,7 @@ dependencies = [
 name = "notes-db"
 version = "0.1.0"
 dependencies = [
+ "async-io",
  "chrono",
  "flate2",
  "notes-core",
@@ -1437,8 +1449,13 @@ checksum = "3ec8290d90d67eebc9b4cbd26536f222c52a4ef99c449ee4d462057e70af2fc8"
 dependencies = [
  "aes",
  "ashpd",
+ "async-fs",
+ "async-io",
+ "async-lock",
+ "blocking",
  "cbc",
  "endi",
+ "futures-lite",
  "futures-util",
  "getrandom 0.4.4",
  "hex",

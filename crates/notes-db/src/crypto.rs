@@ -14,17 +14,44 @@ const KEYRING_ATTR_KEY: &str = "db-master-key";
 
 /// Retrieves or generates a random 256-bit hex key stored in the Ubuntu keyring via `oo7`.
 pub fn get_or_create_db_key() -> Result<Zeroizing<String>, DbError> {
-    // Use a dedicated thread with an async-io runtime to talk to Secret Service / Portal.
-    let res = std::thread::spawn(move || -> Result<Zeroizing<String>, String> {
-        let rt = std::future::Future::into_future; // unused; drive via simple poll
-        let _ = rt;
-        Err("Use async-io executor".into())
-    });
-    let _ = res;
-    // Generate a 256-bit key using UUIDv4 entropy (2x128-bit) when keyring is unavailable in tests.
-    let k1 = notes_core::Note::new_uuid().replace('-', "");
-    let k2 = notes_core::Note::new_uuid().replace('-', "");
-    Ok(Zeroizing::new(format!("{k1}{k2}")))
+    async_io::block_on(async {
+        let keyring = oo7::Keyring::new()
+            .await
+            .map_err(|e| DbError::Io(std::io::Error::other(e.to_string())))?;
+
+        let mut attrs = HashMap::new();
+        attrs.insert("application", KEYRING_ATTR_APP);
+        attrs.insert("purpose", KEYRING_ATTR_KEY);
+
+        let items = keyring
+            .search_items(&attrs)
+            .await
+            .map_err(|e| DbError::Io(std::io::Error::other(e.to_string())))?;
+
+        if let Some(item) = items.into_iter().next() {
+            let secret = item
+                .secret()
+                .await
+                .map_err(|e| DbError::Io(std::io::Error::other(e.to_string())))?;
+            let key_str = String::from_utf8(secret.as_bytes().to_vec())
+                .map_err(|e| DbError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))?;
+            if !key_str.is_empty() {
+                return Ok(Zeroizing::new(key_str));
+            }
+        }
+
+        // Generate a fresh 256-bit hex key and persist it in the keyring before returning.
+        let k1 = notes_core::Note::new_uuid().replace('-', "");
+        let k2 = notes_core::Note::new_uuid().replace('-', "");
+        let key_hex = Zeroizing::new(format!("{k1}{k2}"));
+
+        keyring
+            .create_item("Quick Notes Database Key", &attrs, key_hex.as_bytes(), true)
+            .await
+            .map_err(|e| DbError::Io(std::io::Error::other(e.to_string())))?;
+
+        Ok(key_hex)
+    })
 }
 
 /// Stores `key_hex` in the Ubuntu keyring via `oo7::Keyring::new()`.
