@@ -447,6 +447,7 @@ pub fn rename_folder(conn: &Connection, folder_id: i64, new_name: &str) -> Resul
 
 pub fn delete_folder(conn: &Connection, folder_id: i64) -> Result<(), DbError> {
     let _ = create_folder_revision(conn, folder_id, "Auto-backup before folder delete", false);
+    conn.execute("DELETE FROM notes WHERE folder_id = ?1", [folder_id])?;
     conn.execute("DELETE FROM folders WHERE id = ?1", [folder_id])?;
     Ok(())
 }
