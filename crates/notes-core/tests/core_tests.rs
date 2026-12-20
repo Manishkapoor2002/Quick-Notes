@@ -175,6 +175,7 @@ fn markdown_and_zip_export_import_roundtrip() {
         color_hex: None,
         sort_order: 0,
         is_locked: false,
+        is_trashed: false,
         created_at: 100,
     };
     let count = export_notes_to_zip(&tmp, &[note.clone()], &[folder]).unwrap();
@@ -192,6 +193,7 @@ fn markdown_and_zip_export_import_roundtrip() {
         color_hex: None,
         sort_order: 0,
         is_locked: true,
+        is_trashed: false,
         created_at: 100,
     };
     let mut folder_locked_note = note;

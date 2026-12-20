@@ -2,9 +2,33 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use adw::prelude::*;
 
-/// Prompts the user for a new folder name and invokes `on_create` if confirmed.
+/// Returns `raw` if not in `existing` (case-insensitive), otherwise `"raw (1)"`, `"raw (2)"`, etc.
+pub fn suggest_unique_folder_name(raw: &str, existing: &[String]) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || !existing
+            .iter()
+            .any(|e| e.eq_ignore_ascii_case(trimmed))
+    {
+        return trimmed.to_string();
+    }
+    let mut idx = 1usize;
+    loop {
+        let candidate = format!("{trimmed} ({idx})");
+        if !existing
+            .iter()
+            .any(|e| e.eq_ignore_ascii_case(&candidate))
+        {
+            return candidate;
+        }
+        idx += 1;
+    }
+}
+
+/// Prompts the user for a new folder name with live duplicate feedback and unique name suggestion.
 pub fn show_new_folder_dialog(
     parent: &impl IsA<gtk4::Widget>,
+    existing_names: Vec<String>,
     on_create: impl Fn(String) + 'static,
 ) {
     let dialog = adw::AlertDialog::builder()
@@ -12,11 +36,49 @@ pub fn show_new_folder_dialog(
         .body("Enter a name for the new folder.")
         .build();
 
+    let vbox = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(6)
+        .build();
+
     let entry = gtk4::Entry::builder()
         .placeholder_text("Folder name")
         .activates_default(true)
         .build();
-    dialog.set_extra_child(Some(&entry));
+    let status_lbl = gtk4::Label::builder()
+        .xalign(0.0)
+        .wrap(true)
+        .css_classes(["caption"])
+        .build();
+    vbox.append(&entry);
+    vbox.append(&status_lbl);
+    dialog.set_extra_child(Some(&vbox));
+
+    {
+        let existing_c = existing_names.clone();
+        let lbl_c = status_lbl.clone();
+        entry.connect_changed(move |e| {
+            let raw = e.text().trim().to_string();
+            if raw.is_empty() {
+                lbl_c.set_text("");
+                lbl_c.remove_css_class("warning");
+                lbl_c.remove_css_class("success");
+                return;
+            }
+            if existing_c.iter().any(|n| n.eq_ignore_ascii_case(&raw)) {
+                let suggested = suggest_unique_folder_name(&raw, &existing_c);
+                lbl_c.set_text(&format!(
+                    "\"{raw}\" already exists. Suggested: \"{suggested}\" (will be used on Create)."
+                ));
+                lbl_c.remove_css_class("success");
+                lbl_c.add_css_class("warning");
+            } else {
+                lbl_c.set_text("✓ Folder name is available");
+                lbl_c.remove_css_class("warning");
+                lbl_c.add_css_class("success");
+            }
+        });
+    }
 
     dialog.add_response("cancel", "Cancel");
     dialog.add_response("create", "Create");
@@ -28,7 +90,8 @@ pub fn show_new_folder_dialog(
         if response == "create" {
             let name = entry.text().trim().to_string();
             if !name.is_empty() {
-                on_create(name);
+                let unique = suggest_unique_folder_name(&name, &existing_names);
+                on_create(unique);
             }
         }
     });
@@ -95,19 +158,25 @@ pub fn show_empty_trash_dialog(
     dialog.present(Some(parent));
 }
 
-/// Confirms deleting a folder while keeping its notes as unfiled in All Notes.
+/// Confirms moving a folder (and its notes) to Trash, warning if it contains protected notes.
 pub fn show_delete_folder_dialog(
     parent: &impl IsA<gtk4::Widget>,
     folder_name: &str,
+    has_protected_notes: bool,
     on_confirm: impl Fn() + 'static,
 ) {
+    let body = if has_protected_notes {
+        "Warning: This folder is locked or contains password-protected notes. Moving it to Trash will also affect those protected notes. You will be asked for your system password to confirm."
+    } else {
+        "This folder and all notes inside it will be moved to Trash. You can restore them later from Trash."
+    };
     let dialog = adw::AlertDialog::builder()
-        .heading(format!("Delete Folder \"{folder_name}\"?"))
-        .body("All notes inside this folder (including pinned, checklist, and tagged notes) will be permanently deleted.")
+        .heading(format!("Move Folder \"{folder_name}\" to Trash?"))
+        .body(body)
         .build();
 
     dialog.add_response("cancel", "Cancel");
-    dialog.add_response("delete", "Delete Folder");
+    dialog.add_response("delete", "Move to Trash");
     dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
     dialog.set_default_response(Some("cancel"));
     dialog.set_close_response("cancel");
@@ -118,6 +187,18 @@ pub fn show_delete_folder_dialog(
         }
     });
 
+    dialog.present(Some(parent));
+}
+
+/// Informs the user that password verification failed and nothing was deleted.
+pub fn show_auth_cancelled_dialog(parent: &impl IsA<gtk4::Widget>) {
+    let dialog = adw::AlertDialog::builder()
+        .heading("Verification Cancelled or Failed")
+        .body("Password verification did not succeed. Nothing was deleted or modified.")
+        .build();
+    dialog.add_response("ok", "OK");
+    dialog.set_default_response(Some("ok"));
+    dialog.set_close_response("ok");
     dialog.present(Some(parent));
 }
 

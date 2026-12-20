@@ -6,7 +6,7 @@ use rusqlite_migration::{M, Migrations};
 
 use crate::error::DbError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 3;
+pub const CURRENT_SCHEMA_VERSION: u32 = 4;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE folders (
@@ -112,8 +112,17 @@ CREATE TABLE folder_revisions (
 CREATE INDEX idx_folder_revisions_folder ON folder_revisions(folder_id, created_at DESC, id DESC);
 "#;
 
+const SCHEMA_V4: &str = r#"
+ALTER TABLE folders ADD COLUMN is_trashed INTEGER NOT NULL DEFAULT 0;
+"#;
+
 pub fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![M::up(SCHEMA_V1), M::up(SCHEMA_V2), M::up(SCHEMA_V3)])
+    Migrations::new(vec![
+        M::up(SCHEMA_V1),
+        M::up(SCHEMA_V2),
+        M::up(SCHEMA_V3),
+        M::up(SCHEMA_V4),
+    ])
 }
 
 /// Ensures `dir` exists and is locked to `0700` on Unix.

@@ -107,7 +107,15 @@ enum DbCommand {
         folder_id: i64,
         reply: Reply<()>,
     },
+    SetFolderTrashed {
+        folder_id: i64,
+        trashed: bool,
+        reply: Reply<()>,
+    },
     ListFolders {
+        reply: Reply<Vec<Folder>>,
+    },
+    ListTrashedFolders {
         reply: Reply<Vec<Folder>>,
     },
     AddTagToNote {
@@ -480,9 +488,28 @@ fn run_actor_loop(
                 };
                 let _ = reply.send(res);
             }
+            DbCommand::SetFolderTrashed {
+                folder_id,
+                trashed,
+                reply,
+            } => {
+                let res = match conn.as_ref() {
+                    Some(c) => repo::set_folder_trashed(c, folder_id, trashed)
+                        .inspect(|_| write_generation += 1),
+                    None => Err(DbError::ActorStopped),
+                };
+                let _ = reply.send(res);
+            }
             DbCommand::ListFolders { reply } => {
                 let res = match conn.as_ref() {
                     Some(c) => repo::list_folders(c),
+                    None => Err(DbError::ActorStopped),
+                };
+                let _ = reply.send(res);
+            }
+            DbCommand::ListTrashedFolders { reply } => {
+                let res = match conn.as_ref() {
+                    Some(c) => repo::list_trashed_folders(c),
                     None => Err(DbError::ActorStopped),
                 };
                 let _ = reply.send(res);
@@ -870,8 +897,20 @@ impl DbHandle {
         self.call(|reply| DbCommand::DeleteFolder { folder_id, reply })
     }
 
+    pub fn set_folder_trashed(&self, folder_id: i64, trashed: bool) -> Result<(), DbError> {
+        self.call(|reply| DbCommand::SetFolderTrashed {
+            folder_id,
+            trashed,
+            reply,
+        })
+    }
+
     pub fn list_folders(&self) -> Result<Vec<Folder>, DbError> {
         self.call(|reply| DbCommand::ListFolders { reply })
+    }
+
+    pub fn list_trashed_folders(&self) -> Result<Vec<Folder>, DbError> {
+        self.call(|reply| DbCommand::ListTrashedFolders { reply })
     }
 
     pub fn add_tag_to_note(&self, note_id: i64, tag_name: impl Into<String>) -> Result<Tag, DbError> {
