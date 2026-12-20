@@ -353,26 +353,32 @@ fn parse_inline_markdown(input: &str) -> (String, Vec<Span>) {
 fn sanitize_filename(name: &str) -> String {
     let cleaned: String = name
         .chars()
+        .filter(|c| !c.is_control())
         .map(|c| match c {
             '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
             _ => c,
         })
         .collect();
     let trimmed = cleaned.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
         "Untitled".to_string()
     } else {
         trimmed.to_string()
     }
 }
 
-/// Bulk-exports all non-trashed notes into a `.zip` archive of Markdown files
+/// Bulk-exports all non-trashed, unlocked notes into a `.zip` archive of Markdown files
 /// organized by folder name, with YAML frontmatter.
+///
+/// Notes with `is_locked = true` or inside a locked folder (`folder.is_locked = true`) are
+/// excluded so unauthenticated bulk exports never leak private notes.
 pub fn export_notes_to_zip(
     dest_zip: &Path,
     notes: &[Note],
     folders: &[Folder],
 ) -> Result<usize, CoreError> {
+    let locked_folders: std::collections::HashSet<i64> =
+        folders.iter().filter(|f| f.is_locked).map(|f| f.id).collect();
     let folder_map: HashMap<i64, String> = folders
         .iter()
         .map(|f| (f.id, sanitize_filename(&f.name)))
@@ -385,7 +391,13 @@ pub fn export_notes_to_zip(
     let mut used_paths: HashMap<String, usize> = HashMap::new();
     let mut exported = 0usize;
 
-    for note in notes.iter().filter(|n| !n.is_trashed) {
+    for note in notes.iter().filter(|n| {
+        !n.is_trashed
+            && !n.is_locked
+            && !n
+                .folder_id
+                .is_some_and(|fid| locked_folders.contains(&fid))
+    }) {
         let doc = RichDoc::from_json(&note.body_json)
             .unwrap_or_else(|_| RichDoc::from_plain_text(&note.plain_text));
         let folder_seg = note
