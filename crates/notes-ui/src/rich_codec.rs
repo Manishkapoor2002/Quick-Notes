@@ -105,6 +105,121 @@ pub fn restore_cursor_offset(buf: &gtk4::TextBuffer, offset: i32) {
     buf.place_cursor(&iter);
 }
 
+/// Applies lightweight syntax highlighting tags to raw Markdown text in `buf`.
+pub fn apply_markdown_syntax_highlighting(buf: &gtk4::TextBuffer) {
+    let table = buf.tag_table();
+    let ensure_tag = |name: &str, build: &dyn Fn(&str) -> gtk4::TextTag| -> gtk4::TextTag {
+        if let Some(t) = table.lookup(name) {
+            t
+        } else {
+            let t = build(name);
+            table.add(&t);
+            t
+        }
+    };
+
+    let t_heading = ensure_tag("md-heading", &|n| {
+        gtk4::TextTag::builder()
+            .name(n)
+            .weight(pango::Weight::Bold.into_glib())
+            .foreground("#e95420")
+            .build()
+    });
+    let t_bold = ensure_tag("md-bold", &|n| {
+        gtk4::TextTag::builder()
+            .name(n)
+            .weight(pango::Weight::Bold.into_glib())
+            .build()
+    });
+    let t_code = ensure_tag("md-code", &|n| {
+        gtk4::TextTag::builder()
+            .name(n)
+            .family("monospace")
+            .foreground("#0969da")
+            .build()
+    });
+    let t_quote = ensure_tag("md-quote", &|n| {
+        gtk4::TextTag::builder()
+            .name(n)
+            .style(pango::Style::Italic)
+            .foreground("#6e7781")
+            .build()
+    });
+    let t_link = ensure_tag("md-link", &|n| {
+        gtk4::TextTag::builder()
+            .name(n)
+            .underline(pango::Underline::Single)
+            .foreground("#0969da")
+            .build()
+    });
+
+    let start = buf.start_iter();
+    let end = buf.end_iter();
+    for tag in [&t_heading, &t_bold, &t_code, &t_quote, &t_link] {
+        buf.remove_tag(tag, &start, &end);
+    }
+
+    let text = buf.text(&start, &end, false).to_string();
+    let mut in_fence = false;
+    let mut char_offset = 0i32;
+
+    for line in text.split('\n') {
+        let line_chars = line.chars().count() as i32;
+        let ls = buf.iter_at_offset(char_offset);
+        let le = buf.iter_at_offset(char_offset + line_chars);
+        let trimmed = line.trim_start();
+
+        if trimmed.starts_with("```") {
+            buf.apply_tag(&t_code, &ls, &le);
+            in_fence = !in_fence;
+        } else if in_fence {
+            buf.apply_tag(&t_code, &ls, &le);
+        } else if trimmed.starts_with('#') {
+            buf.apply_tag(&t_heading, &ls, &le);
+        } else if trimmed.starts_with('>') {
+            buf.apply_tag(&t_quote, &ls, &le);
+        } else {
+            // Highlight inline **bold**, `code`, and [link](url)
+            let mut idx = 0usize;
+            let bytes = line.as_bytes();
+            while idx < bytes.len() {
+                if line[idx..].starts_with("**")
+                    && let Some(end_rel) = line[idx + 2..].find("**")
+                {
+                    let c_start = char_offset + line[..idx].chars().count() as i32;
+                    let span_len = line[idx..idx + 2 + end_rel + 2].chars().count() as i32;
+                    buf.apply_tag(&t_bold, &buf.iter_at_offset(c_start), &buf.iter_at_offset(c_start + span_len));
+                    idx += 2 + end_rel + 2;
+                    continue;
+                }
+                if line[idx..].starts_with('`')
+                    && let Some(end_rel) = line[idx + 1..].find('`')
+                {
+                    let c_start = char_offset + line[..idx].chars().count() as i32;
+                    let span_len = line[idx..idx + 1 + end_rel + 1].chars().count() as i32;
+                    buf.apply_tag(&t_code, &buf.iter_at_offset(c_start), &buf.iter_at_offset(c_start + span_len));
+                    idx += 1 + end_rel + 1;
+                    continue;
+                }
+                if line[idx..].starts_with('[')
+                    && let Some(close_b) = line[idx + 1..].find("](")
+                    && let Some(close_p) = line[idx + 1 + close_b + 2..].find(')')
+                {
+                    let c_start = char_offset + line[..idx].chars().count() as i32;
+                    let total_bytes = 1 + close_b + 2 + close_p + 1;
+                    let span_len = line[idx..idx + total_bytes].chars().count() as i32;
+                    buf.apply_tag(&t_link, &buf.iter_at_offset(c_start), &buf.iter_at_offset(c_start + span_len));
+                    idx += total_bytes;
+                    continue;
+                }
+                let ch = line[idx..].chars().next().expect("valid char");
+                idx += ch.len_utf8();
+            }
+        }
+        char_offset += line_chars + 1;
+    }
+}
+
 pub const TAG_BOLD: &str = "bold";
 pub const TAG_ITALIC: &str = "italic";
 pub const TAG_UNDERLINE: &str = "underline";

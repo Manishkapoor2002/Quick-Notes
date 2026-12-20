@@ -7,7 +7,7 @@ use zip::{CompressionMethod, ZipWriter};
 
 use crate::error::CoreError;
 use crate::models::{Folder, Note};
-use crate::rich_doc::{Block, BlockType, Mark, RICH_DOC_VERSION, RichDoc, Span};
+use crate::rich_doc::{Block, BlockType, Mark, RICH_DOC_VERSION, RichDoc, Span, TableCell, TableData};
 use crate::utf8::char_len;
 
 /// Exports a `RichDoc` to clean Markdown, preserving headings, checklists,
@@ -144,6 +144,9 @@ fn render_inline_markdown(text: &str, spans: &[Span]) -> String {
         if span.marks.contains(&Mark::Bold) {
             wrapped = format!("**{wrapped}**");
         }
+        if let Some(url) = &span.link {
+            wrapped = format!("[{wrapped}]({url})");
+        }
         out.push_str(&wrapped);
         cursor = span.end;
     }
@@ -229,8 +232,13 @@ fn markdown_to_rich_doc_inner(raw: &str, extract_leading_h1_title: bool) -> (Str
     let mut in_code_block = false;
     let mut code_lines = Vec::new();
 
-    for line in lines {
-        if line.trim_start().starts_with("```") {
+    let lines_vec: Vec<&str> = lines.collect();
+    let mut line_idx = 0usize;
+    while line_idx < lines_vec.len() {
+        let line = lines_vec[line_idx];
+        line_idx += 1;
+        let t = line.trim_start();
+        if t.starts_with("```") {
             if in_code_block {
                 blocks.push(Block {
                     block_type: BlockType::Code,
@@ -250,6 +258,22 @@ fn markdown_to_rich_doc_inner(raw: &str, extract_leading_h1_title: bool) -> (Str
         }
         if in_code_block {
             code_lines.push(line.to_string());
+            continue;
+        }
+
+        // GFM pipe table: | col1 | col2 | followed by | --- | --- |
+        let t_trim = line.trim();
+        if t_trim.starts_with('|')
+            && line_idx < lines_vec.len()
+            && is_md_table_sep(lines_vec[line_idx].trim())
+        {
+            let mut tbl_lines = vec![t_trim];
+            line_idx += 1;
+            while line_idx < lines_vec.len() && lines_vec[line_idx].trim().starts_with('|') {
+                tbl_lines.push(lines_vec[line_idx].trim());
+                line_idx += 1;
+            }
+            blocks.push(parse_md_table(&tbl_lines));
             continue;
         }
 
@@ -389,12 +413,96 @@ fn markdown_to_rich_doc_inner(raw: &str, extract_leading_h1_title: bool) -> (Str
     (title, doc)
 }
 
+fn is_md_table_sep(line: &str) -> bool {
+    if !line.starts_with('|') {
+        return false;
+    }
+    let cells: Vec<&str> = line
+        .trim_matches('|')
+        .split('|')
+        .map(str::trim)
+        .collect();
+    !cells.is_empty()
+        && cells
+            .iter()
+            .all(|c| !c.is_empty() && c.chars().all(|ch| ch == '-' || ch == ':' || ch == ' '))
+}
+
+fn parse_md_table(lines: &[&str]) -> Block {
+    let mut raw_rows: Vec<Vec<String>> = lines
+        .iter()
+        .map(|l| {
+            l.trim_matches('|')
+                .split('|')
+                .map(|c| c.trim().to_string())
+                .collect()
+        })
+        .collect();
+    let cols = raw_rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
+    for r in &mut raw_rows {
+        r.resize(cols, String::new());
+    }
+    let rows_len = raw_rows.len().max(1);
+    let rows: Vec<Vec<TableCell>> = raw_rows
+        .into_iter()
+        .enumerate()
+        .map(|(r_idx, cells)| {
+            cells
+                .into_iter()
+                .map(|text| TableCell {
+                    text,
+                    bold: r_idx == 0,
+                    ..Default::default()
+                })
+                .collect()
+        })
+        .collect();
+    Block {
+        block_type: BlockType::Table,
+        table: Some(TableData {
+            rows,
+            col_widths: vec![110; cols],
+            row_heights: vec![32; rows_len],
+        }),
+        ..Default::default()
+    }
+}
+
 fn parse_inline_markdown(input: &str) -> (String, Vec<Span>) {
     let mut text = String::new();
     let mut spans = Vec::new();
     let mut rest = input;
 
     while !rest.is_empty() {
+        if let Some(after_bracket) = rest.strip_prefix('[')
+            && let Some(close_bracket) = after_bracket.find("](")
+        {
+            let after_paren = &after_bracket[close_bracket + 2..];
+            if let Some(close_paren) = after_paren.find(')') {
+                let label = &after_bracket[..close_bracket];
+                let url = after_paren[..close_paren].trim();
+                if !label.is_empty()
+                    && (url.starts_with("https://")
+                        || url.starts_with("http://")
+                        || url.starts_with("mailto:"))
+                {
+                    let start_char = char_len(&text);
+                    text.push_str(label);
+                    let end_char = char_len(&text);
+                    spans.push(Span {
+                        start: start_char,
+                        end: end_char,
+                        marks: Vec::new(),
+                        fg: None,
+                        bg: None,
+                        link: Some(url.to_string()),
+                    });
+                    rest = &after_paren[close_paren + 1..];
+                    continue;
+                }
+            }
+        }
+
         let matched = if let Some(after) = rest.strip_prefix("**") {
             after.find("**").map(|end| ("**", Mark::Bold, end))
         } else if let Some(after) = rest.strip_prefix("~~") {

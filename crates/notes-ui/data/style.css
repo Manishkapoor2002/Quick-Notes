@@ -65,3 +65,14 @@ checkbutton.note-check check:checked {
     border-color: @accent_bg_color;
     color: @accent_fg_color;
 }
+
+.md-raw-editor {
+    font-family: monospace;
+    font-size: 0.98em;
+}
+
+.editor-stats-bar {
+    font-size: 0.78em;
+    opacity: 0.72;
+    padding: 4px 14px;
+}

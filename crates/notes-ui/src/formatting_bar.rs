@@ -9,12 +9,33 @@ use notes_db::DbHandle;
 
 use crate::dialogs::{show_insert_link_dialog, show_insert_table_dialog};
 use crate::rich_codec::{
-    DocUndoStack, TAG_BOLD, TAG_CODE, TAG_ITALIC, TAG_STRIKETHROUGH, TAG_UNDERLINE,
-    adjust_indent, clear_selection_fg_color, clear_selection_formatting, get_or_create_color_tag,
-    handle_editor_enter, insert_checklist_at_cursor, insert_image_at_cursor,
-    insert_or_apply_hyperlink, insert_table_at_cursor, load_rich_doc, restore_cursor_offset,
-    set_current_line_heading, toggle_inline_tag, toggle_list_prefix,
+    DocUndoStack, TAG_BOLD, TAG_CODE, TAG_ITALIC, TAG_STRIKETHROUGH, TAG_UNDERLINE, UndoEntry,
+    adjust_indent, apply_markdown_syntax_highlighting, clear_selection_fg_color,
+    clear_selection_formatting, get_or_create_color_tag, handle_editor_enter,
+    insert_checklist_at_cursor, insert_image_at_cursor, insert_or_apply_hyperlink,
+    insert_table_at_cursor, load_rich_doc, restore_cursor_offset, set_current_line_heading,
+    toggle_inline_tag, toggle_list_prefix,
 };
+
+fn restore_undo_entry(
+    tv: &gtk4::TextView,
+    undo_stack: &Rc<RefCell<DocUndoStack>>,
+    entry: &UndoEntry,
+    on_changed: &Rc<dyn Fn()>,
+) {
+    undo_stack.borrow_mut().restoring = true;
+    if tv.has_css_class("md-raw-editor") {
+        let md = notes_core::rich_doc_to_markdown("", &entry.doc);
+        let raw_doc = notes_core::RichDoc::from_plain_text(md.trim_end_matches('\n'));
+        load_rich_doc(tv, &raw_doc, on_changed.clone());
+        apply_markdown_syntax_highlighting(&tv.buffer());
+    } else {
+        load_rich_doc(tv, &entry.doc, on_changed.clone());
+    }
+    restore_cursor_offset(&tv.buffer(), entry.cursor_offset);
+    on_changed();
+    undo_stack.borrow_mut().restoring = false;
+}
 
 /// Performs undo on `text_view` without wiping the redo stack.
 pub fn perform_undo(
@@ -25,13 +46,8 @@ pub fn perform_undo(
     if !tv.is_editable() {
         return;
     }
-    let prev = undo_stack.borrow_mut().undo();
-    if let Some(entry) = prev {
-        undo_stack.borrow_mut().restoring = true;
-        load_rich_doc(tv, &entry.doc, on_changed.clone());
-        restore_cursor_offset(&tv.buffer(), entry.cursor_offset);
-        on_changed();
-        undo_stack.borrow_mut().restoring = false;
+    if let Some(entry) = undo_stack.borrow_mut().undo() {
+        restore_undo_entry(tv, undo_stack, &entry, on_changed);
     }
 }
 
@@ -44,13 +60,8 @@ pub fn perform_redo(
     if !tv.is_editable() {
         return;
     }
-    let next = undo_stack.borrow_mut().redo();
-    if let Some(entry) = next {
-        undo_stack.borrow_mut().restoring = true;
-        load_rich_doc(tv, &entry.doc, on_changed.clone());
-        restore_cursor_offset(&tv.buffer(), entry.cursor_offset);
-        on_changed();
-        undo_stack.borrow_mut().restoring = false;
+    if let Some(entry) = undo_stack.borrow_mut().redo() {
+        restore_undo_entry(tv, undo_stack, &entry, on_changed);
     }
 }
 
