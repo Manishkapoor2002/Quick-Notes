@@ -63,6 +63,8 @@ pub const TAG_H2: &str = "heading-2";
 pub const TAG_H3: &str = "heading-3";
 pub const TAG_CODE_BLOCK: &str = "code-block";
 pub const TAG_CHECKED_DIM: &str = "checked-dim";
+pub const TAG_CHECK_ANCHOR: &str = "check-anchor";
+pub const TAG_CHECK_LINE: &str = "check-line";
 pub const TAG_LINE_HEIGHT: &str = "note-line-height";
 
 /// Creates a shared `GtkTextTagTable` pre-populated with all named rich-text tags.
@@ -117,6 +119,15 @@ pub fn create_tag_table() -> gtk4::TextTagTable {
         .strikethrough(true)
         .foreground("#888888")
         .build();
+    let check_anchor = gtk4::TextTag::builder()
+        .name(TAG_CHECK_ANCHOR)
+        .rise(-3 * pango::SCALE)
+        .build();
+    let check_line = gtk4::TextTag::builder()
+        .name(TAG_CHECK_LINE)
+        .pixels_above_lines(4)
+        .pixels_below_lines(4)
+        .build();
 
     let line_height = gtk4::TextTag::builder().name(TAG_LINE_HEIGHT).build();
 
@@ -131,6 +142,8 @@ pub fn create_tag_table() -> gtk4::TextTagTable {
         &h3,
         &code_block,
         &checked_dim,
+        &check_anchor,
+        &check_line,
         &line_height,
     ] {
         table.add(tag);
@@ -309,30 +322,14 @@ pub fn load_rich_doc(
             BlockType::Checklist => {
                 let checked = block.checked.unwrap_or(false);
                 let mut iter = buf.end_iter();
-                let anchor = buf.create_child_anchor(&mut iter);
-                let check = gtk4::CheckButton::builder()
-                    .active(checked)
-                    .valign(gtk4::Align::Center)
-                    .halign(gtk4::Align::Center)
-                    .margin_top(1)
-                    .margin_end(6)
-                    .css_classes(["note-check"])
-                    .build();
-                text_view.add_child_at_anchor(&check, &anchor);
+                attach_check_button_with_state(
+                    text_view,
+                    &buf,
+                    &mut iter,
+                    checked,
+                    on_checklist_toggled.clone(),
+                );
                 prefix_chars = 1; // \u{FFFC}
-
-                let buf_clone = buf.clone();
-                let cb = on_checklist_toggled.clone();
-                check.connect_toggled(move |btn| {
-                    if let Some((ls, le)) = find_anchor_line_bounds(&buf_clone, &anchor) {
-                        if btn.is_active() {
-                            buf_clone.apply_tag_by_name(TAG_CHECKED_DIM, &ls, &le);
-                        } else {
-                            buf_clone.remove_tag_by_name(TAG_CHECKED_DIM, &ls, &le);
-                        }
-                    }
-                    cb();
-                });
             }
             BlockType::Bullet => {
                 let mut iter = buf.end_iter();
@@ -693,16 +690,36 @@ fn attach_check_button(
     line_start: &mut gtk4::TextIter,
     on_toggled: Rc<dyn Fn()>,
 ) {
+    attach_check_button_with_state(text_view, buf, line_start, false, on_toggled);
+}
+
+fn attach_check_button_with_state(
+    text_view: &gtk4::TextView,
+    buf: &gtk4::TextBuffer,
+    line_start: &mut gtk4::TextIter,
+    active: bool,
+    on_toggled: Rc<dyn Fn()>,
+) {
+    let anchor_offset = line_start.offset();
     let anchor = buf.create_child_anchor(line_start);
     let check = gtk4::CheckButton::builder()
-        .active(false)
+        .active(active)
         .valign(gtk4::Align::Center)
         .halign(gtk4::Align::Center)
-        .margin_top(1)
-        .margin_end(6)
         .css_classes(["note-check"])
         .build();
     text_view.add_child_at_anchor(&check, &anchor);
+
+    let a_start = buf.iter_at_offset(anchor_offset);
+    let mut a_end = a_start;
+    a_end.forward_char();
+    buf.apply_tag_by_name(TAG_CHECK_ANCHOR, &a_start, &a_end);
+
+    let mut line_end = a_start;
+    if !line_end.ends_line() {
+        line_end.forward_to_line_end();
+    }
+    buf.apply_tag_by_name(TAG_CHECK_LINE, &a_start, &line_end);
 
     let buf_clone = buf.clone();
     check.connect_toggled(move |btn| {
@@ -726,9 +743,11 @@ fn remove_checklist_from_line(buf: &gtk4::TextBuffer, line: i32) {
         line_end.forward_to_line_end();
     }
     buf.remove_tag_by_name(TAG_CHECKED_DIM, &line_start, &line_end);
+    buf.remove_tag_by_name(TAG_CHECK_LINE, &line_start, &line_end);
     if line_start.child_anchor().is_some() {
         let mut after_anchor = line_start;
         after_anchor.forward_char();
+        buf.remove_tag_by_name(TAG_CHECK_ANCHOR, &line_start, &after_anchor);
         buf.delete(&mut line_start, &mut after_anchor);
     }
 }
