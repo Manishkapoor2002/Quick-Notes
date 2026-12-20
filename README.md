@@ -1,6 +1,24 @@
-# Quick Notes (`quicknotes`)
+# Quick Notes (`quicknotes`) — v0.1.0
 
-A fast, offline-first, strictly **zero-AI** sticky and rich-text notes application for **Ubuntu 26.04 LTS (GNOME 50 Wayland)**, written in Rust with GTK4 + Libadwaita and embedded SQLite (WAL + FTS5).
+A fast, offline-first, strictly **zero-AI** sticky and rich-text notes application for **Ubuntu 26.04 LTS (GNOME 50 Wayland)** (with compatibility for Ubuntu 24.04 LTS / GNOME 46), written in Rust with GTK4, Libadwaita, and embedded SQLite (WAL + FTS5).
+
+- **Version:** `0.1.0`
+- **Application ID:** `io.github.quicknotes.QuickNotes`
+- **License:** `GPL-3.0-or-later`
+
+---
+
+## Key Features (v0.1.0)
+
+- **Unified 3-Pane Workspace & Sticky Windows:** Libadwaita Main Hub (`AdwNavigationSplitView`) with folders, tags, smart views (*All Notes*, *Pinned*, *Checklists*, *Trash*), plus detachable floating Sticky Notes (`AdwWindow`) synced in real time.
+- **Rich-Text Editor & Markdown Modes:** Lossless `RichDoc` AST supporting bold, italic, underline, strikethrough, headings, multi-color text & highlights, clickable hyperlinks (`Ctrl+K`), multi-line bulleted/numbered/checklist items, interactive Word/Excel-style tables (merge/split cells, row/column resize, TSV copy/paste), embedded images, `Ctrl+V` image paste, XDG Screenshot capture, and **Markdown Raw / Preview** modes.
+- **Search & Navigation:** Live **Find & Replace** (`Ctrl+F`) inside the active note and instant **Global FTS5 Search** (`Ctrl+Shift+F`) with BM25 ranking across all unlocked notes.
+- **Privacy & System-Password Locking:** Lock individual notes or entire folders behind native **Polkit (`pkexec`)** system-password authentication; locked folders automatically re-lock when navigating away, and locked content is excluded from unauthenticated FTS5 search, sticky pop-outs, and exports.
+- **Trash, Git-Like Version History & Hot Backups:** Soft-delete notes and folders to Trash with one-click Restore or Permanent Delete; browse, diff-compare, and non-destructively restore `note_revisions` and `folder_revisions`; automated dirty-aware SQLite online backups, daily `VACUUM INTO` snapshots, GFS pruning, backup preview/delete, and WAL-safe atomic restore.
+- **Export:** Export notes to **PDF** (via Cairo), **Markdown**, **Plain Text**, or **ZIP** archives.
+- **Desktop Integration:** Pure-Rust `ksni` System Tray (`StatusNotifierItem`), Wayland `GlobalShortcuts` (`Super+Shift+N`), XDG Autostart, `--quick-add` / `--start-minimized` CLI flags, customizable keyboard shortcuts, and Light/Dark/System themes.
+
+---
 
 ## Build & Run
 

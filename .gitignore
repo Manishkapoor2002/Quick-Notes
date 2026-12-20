@@ -6,3 +6,6 @@
 *.db-journal
 /docs/
 /specs/
+/docs-site/
+/docs-site.html
+*.html
