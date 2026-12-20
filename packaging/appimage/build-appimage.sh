@@ -10,7 +10,7 @@ APPDIR="$ROOT_DIR/target/appimage/QuickNotes.AppDir"
 OUT_DIR="$ROOT_DIR/target/appimage"
 
 echo "==> Building release binary for AppImage (v${VERSION}, ${ARCH})..."
-cargo build --release -p notes-ui
+cargo build --release --locked -p notes-ui
 
 rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin" \

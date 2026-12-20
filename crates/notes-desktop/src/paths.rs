@@ -26,6 +26,7 @@ pub fn config_dir() -> PathBuf {
 
 fn home_dir() -> PathBuf {
     env::var_os("HOME")
+        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
+        .unwrap_or_else(env::temp_dir)
 }

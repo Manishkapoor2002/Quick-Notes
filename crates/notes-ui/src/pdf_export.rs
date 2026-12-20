@@ -48,11 +48,20 @@ pub fn export_note_to_pdf(title: &str, doc: &RichDoc, dest_path: &Path) -> Resul
         match block.block_type {
             BlockType::Image => {
                 if let Some(media_path) = &block.media_path {
-                    if let Ok(texture) = gdk::Texture::from_filename(media_path) {
-                        let w_px = texture.width() as usize;
-                        let h_px = texture.height() as usize;
-                        if w_px > 0 && h_px > 0 {
-                            let mut rgba = vec![0u8; w_px * h_px * 4];
+                    let is_confined_media = (|| {
+                        let base = std::fs::canonicalize(notes_desktop::paths::media_dir()).ok()?;
+                        let target = std::fs::canonicalize(media_path).ok()?;
+                        Some(target.starts_with(&base))
+                    })()
+                    .unwrap_or(false);
+                    if is_confined_media {
+                        if let Ok(texture) = gdk::Texture::from_filename(media_path) {
+                            let w_px = texture.width() as usize;
+                            let h_px = texture.height() as usize;
+                            let max_bytes = 64usize * 1024 * 1024;
+                            let buf_bytes = w_px.saturating_mul(h_px).saturating_mul(4);
+                            if w_px > 0 && h_px > 0 && w_px <= 8192 && h_px <= 8192 && buf_bytes <= max_bytes {
+                                let mut rgba = vec![0u8; buf_bytes];
                             texture.download(&mut rgba, w_px * 4);
                             // Convert RGBA -> Cairo ARGB32 (premultiplied little-endian BGRA)
                             for px in rgba.chunks_exact_mut(4) {
@@ -83,6 +92,7 @@ pub fn export_note_to_pdf(title: &str, doc: &RichDoc, dest_path: &Path) -> Resul
                                 y += draw_h + 12.0;
                             }
                         }
+                    }
                     }
                 }
             }

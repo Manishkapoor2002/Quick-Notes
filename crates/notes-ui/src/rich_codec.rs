@@ -985,6 +985,18 @@ fn attach_image_widget(
     path: &str,
 ) {
     let anchor = buf.create_child_anchor(iter);
+    let is_confined_media = (|| {
+        let base = std::fs::canonicalize(notes_desktop::paths::media_dir()).ok()?;
+        let target = std::fs::canonicalize(path).ok()?;
+        Some(target.starts_with(&base))
+    })()
+    .unwrap_or(false);
+    if !is_confined_media {
+        let fallback = gtk4::Label::new(Some("[Blocked external image path]"));
+        fallback.set_widget_name(&format!("media:{path}"));
+        text_view.add_child_at_anchor(&fallback, &anchor);
+        return;
+    }
     let pic = gtk4::Picture::for_filename(path);
     pic.set_can_shrink(true);
     pic.set_content_fit(gtk4::ContentFit::Contain);

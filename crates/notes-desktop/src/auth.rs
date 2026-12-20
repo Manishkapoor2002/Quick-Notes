@@ -13,12 +13,12 @@ pub fn verify_system_password_async(on_result: impl FnOnce(Result<(), String>) +
         .spawn(move || {
             if ashpd::is_sandboxed() {
                 let _ = tx.send(Err(
-                    "System password authentication is not available inside the Flatpak sandbox. Use the native .deb package for Polkit lock support.".into(),
+                    "System password authentication is not available inside the Flatpak sandbox. Use a native package for Polkit lock support.".into(),
                 ));
                 return;
             }
 
-            let user = Command::new("/usr/bin/id")
+            let Some(user) = Command::new("/usr/bin/id")
                 .arg("-un")
                 .output()
                 .ok()
@@ -26,24 +26,22 @@ pub fn verify_system_password_async(on_result: impl FnOnce(Result<(), String>) +
                 .and_then(|o| String::from_utf8(o.stdout).ok())
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    std::env::var("USER")
-                        .or_else(|_| std::env::var("LOGNAME"))
-                        .ok()
-                        .filter(|s| !s.is_empty())
-                })
-                .unwrap_or_default();
-
-            let pkexec_bin = if std::path::Path::new("/usr/bin/pkexec").exists() {
-                "/usr/bin/pkexec"
-            } else {
-                "pkexec"
+            else {
+                let _ = tx.send(Err(
+                    "Failed to resolve current OS username via /usr/bin/id -un.".into(),
+                ));
+                return;
             };
-            let mut cmd = Command::new(pkexec_bin);
-            if !user.is_empty() {
-                cmd.arg("--user").arg(&user);
+
+            let pkexec_bin = "/usr/bin/pkexec";
+            if !std::path::Path::new(pkexec_bin).exists() {
+                let _ = tx.send(Err(
+                    "Polkit helper /usr/bin/pkexec is not installed on this system.".into(),
+                ));
+                return;
             }
-            cmd.arg("true");
+            let mut cmd = Command::new(pkexec_bin);
+            cmd.arg("--user").arg(&user).arg("true");
 
             let res = match cmd.status() {
                 Ok(status) if status.success() => Ok(()),

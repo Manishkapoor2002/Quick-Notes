@@ -89,7 +89,9 @@ pub fn build_table_widget(
                         css.push_str("font-style: italic; ");
                     }
                     if let Some(fg) = &cell.fg {
-                        css.push_str(&format!("color: {fg}; "));
+                        if gdk::RGBA::parse(fg).is_ok() {
+                            css.push_str(&format!("color: {fg}; "));
+                        }
                     }
                     css.push('}');
                     let provider = gtk4::CssProvider::new();
@@ -435,10 +437,14 @@ pub fn build_table_widget(
                 let chg2 = chg.clone();
                 display.clipboard().read_text_async(None::<&gtk4::gio::Cancellable>, move |res| {
                     if let Ok(Some(text)) = res {
+                        const MAX_TSV_ROWS: usize = 200;
+                        const MAX_TSV_COLS: usize = 50;
                         let parsed_rows: Vec<Vec<TableCell>> = text
                             .lines()
+                            .take(MAX_TSV_ROWS)
                             .map(|line| {
                                 line.split('\t')
+                                    .take(MAX_TSV_COLS)
                                     .map(|val| TableCell {
                                         text: val.to_string(),
                                         rowspan: 1,

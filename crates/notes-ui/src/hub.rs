@@ -1162,11 +1162,25 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
             show_empty_trash_dialog(&win, move || {
                 let has_locked_trashed = {
                     let s = state.borrow();
-                    let trashed = s.db.list_notes(NoteFilter::Trash).unwrap_or_default();
                     let folders = list_all_folders(&s.db);
-                    trashed
-                        .iter()
-                        .any(|n| is_note_effectively_locked_ref(&s, n, &folders))
+                    let trashed_folder_locked = s
+                        .db
+                        .list_trashed_folders()
+                        .map(|tf| {
+                            tf.iter()
+                                .any(|f| f.is_locked && !s.unlocked_folders.contains(&f.id))
+                        })
+                        .unwrap_or(true);
+                    let trashed_note_locked = s
+                        .db
+                        .list_notes(NoteFilter::Trash)
+                        .map(|trashed| {
+                            trashed
+                                .iter()
+                                .any(|n| is_note_effectively_locked_ref(&s, n, &folders))
+                        })
+                        .unwrap_or(true);
+                    trashed_folder_locked || trashed_note_locked
                 };
                 let perform_empty = |state: Rc<RefCell<HubState>>, wc: HubWidgets| {
                     let db = state.borrow().db.clone();
@@ -2299,16 +2313,18 @@ fn build_note_card_row(
     let accent = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     accent.add_css_class("note-accent-bar");
     if let Some(hex) = &item.bg_color {
-        let cls = format!("note-accent-{}", item.id);
-        accent.add_css_class(&cls);
-        if let Some(display) = gdk::Display::default() {
-            let provider = gtk4::CssProvider::new();
-            provider.load_from_string(&format!(".{cls} {{ background-color: {hex}; }}"));
-            gtk4::style_context_add_provider_for_display(
-                &display,
-                &provider,
-                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
-            );
+        if gdk::RGBA::parse(hex).is_ok() {
+            let cls = format!("note-accent-{}", item.id);
+            accent.add_css_class(&cls);
+            if let Some(display) = gdk::Display::default() {
+                let provider = gtk4::CssProvider::new();
+                provider.load_from_string(&format!(".{cls} {{ background-color: {hex}; }}"));
+                gtk4::style_context_add_provider_for_display(
+                    &display,
+                    &provider,
+                    gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+                );
+            }
         }
     }
     hbox.append(&accent);
@@ -2635,6 +2651,7 @@ fn refresh_folders(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         let row = adw::ActionRow::builder()
             .title(&folder.name)
             .title_lines(1)
+            .use_markup(false)
             .name(folder.id.to_string())
             .build();
         let prefix_icon = if folder.is_locked && !is_session_unlocked {
@@ -2793,6 +2810,7 @@ fn refresh_tags(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         let row = adw::ActionRow::builder()
             .title(format!("#{}", tag.name))
             .title_lines(1)
+            .use_markup(false)
             .name(tag.id.to_string())
             .build();
         w.tags_list.append(&row);

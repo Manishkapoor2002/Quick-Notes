@@ -49,20 +49,22 @@ pub fn apply_note_style(
 
     let mut css = String::new();
     if let Some(bg) = &style.bg_color {
-        if !bg.is_empty() {
+        if !bg.is_empty() && gdk::RGBA::parse(bg).is_ok() {
             let dark_bg = NOTE_COLOR_PRESETS
                 .iter()
                 .find(|(_, l, _)| *l == bg.as_str())
                 .map(|(_, _, d)| *d)
-                .filter(|d| !d.is_empty())
+                .filter(|d| !d.is_empty() && gdk::RGBA::parse(*d).is_ok())
                 .unwrap_or(bg.as_str());
             let fg_light = style
                 .fg_color
                 .as_deref()
+                .filter(|c| gdk::RGBA::parse(*c).is_ok())
                 .unwrap_or_else(|| contrast_fg_for_hex(bg));
             let fg_dark = style
                 .fg_color
                 .as_deref()
+                .filter(|c| gdk::RGBA::parse(*c).is_ok())
                 .unwrap_or_else(|| contrast_fg_for_hex(dark_bg));
 
             css.push_str(&format!(
@@ -75,12 +77,17 @@ pub fn apply_note_style(
     if style.font_family.is_some() || style.font_size_pt.is_some() {
         let mut font_rules = String::new();
         if let Some(fam) = &style.font_family {
-            if !fam.is_empty() {
-                font_rules.push_str(&format!("font-family: \"{fam}\"; "));
+            let safe_fam: String = fam
+                .chars()
+                .filter(|c| !matches!(c, '"' | '\'' | ';' | '{' | '}' | '\\' | '\n' | '\r' | '\0'))
+                .collect();
+            if !safe_fam.trim().is_empty() {
+                font_rules.push_str(&format!("font-family: \"{}\"; ", safe_fam.trim()));
             }
         }
         if let Some(sz) = style.font_size_pt {
-            font_rules.push_str(&format!("font-size: {sz:.1}pt; "));
+            let clamped = sz.clamp(6.0, 96.0);
+            font_rules.push_str(&format!("font-size: {clamped:.1}pt; "));
         }
         if !font_rules.is_empty() {
             css.push_str(&format!(".{class_name} textview {{ {font_rules} }}\n"));
@@ -428,6 +435,7 @@ pub fn show_preferences_dialog(
     let hotkey_row = adw::ActionRow::builder()
         .title("Quick Sticky Shortcut")
         .subtitle(&hotkey_subtitle)
+        .use_markup(false)
         .build();
     tray_group.add(&hotkey_row);
 

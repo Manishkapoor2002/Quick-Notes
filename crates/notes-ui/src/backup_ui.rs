@@ -13,27 +13,29 @@ use notes_desktop::auth::verify_system_password_async;
 use crate::history_ui::{show_folder_history_dialog, show_note_history_dialog};
 
 pub fn db_has_locked_items(db: &DbHandle) -> bool {
-    if db
-        .list_folders()
-        .unwrap_or_default()
+    let Ok(folders) = db.list_folders() else {
+        return true;
+    };
+    let Ok(trashed_folders) = db.list_trashed_folders() else {
+        return true;
+    };
+    if folders
         .into_iter()
-        .chain(db.list_trashed_folders().unwrap_or_default())
+        .chain(trashed_folders)
         .any(|f| f.is_locked)
     {
         return true;
     }
-    if db
-        .list_notes(NoteFilter::All)
-        .unwrap_or_default()
-        .into_iter()
-        .any(|n| n.is_locked)
-    {
+    let Ok(notes) = db.list_notes(NoteFilter::All) else {
+        return true;
+    };
+    if notes.into_iter().any(|n| n.is_locked) {
         return true;
     }
-    db.list_notes(NoteFilter::Trash)
-        .unwrap_or_default()
-        .into_iter()
-        .any(|n| n.is_locked)
+    let Ok(trashed_notes) = db.list_notes(NoteFilter::Trash) else {
+        return true;
+    };
+    trashed_notes.into_iter().any(|n| n.is_locked)
 }
 
 /// Loads `BackupPolicy` from `app_settings`, falling back to defaults.
@@ -133,6 +135,7 @@ pub fn build_backups_preferences_page(
     let dir_row = adw::ActionRow::builder()
         .title("Backup Directory")
         .subtitle(&dir_subtitle)
+        .use_markup(false)
         .build();
     let choose_dir_btn = gtk4::Button::builder()
         .label("Choose…")
@@ -249,6 +252,7 @@ pub fn build_backups_preferences_page(
                 let row = adw::ActionRow::builder()
                     .title(&format!("{local_ts} — {name}"))
                     .subtitle(&format!("{tier_lbl} • {size_kb:.1} KiB{counts_str} • Verified"))
+                    .use_markup(false)
                     .build();
 
                 if let Some((nc, fc, titles)) = summary_opt {
@@ -480,7 +484,11 @@ pub fn build_backups_preferences_page(
                 } else {
                     n.title.trim()
                 };
-                let r = adw::ActionRow::builder().title(t).activatable(true).build();
+                let r = adw::ActionRow::builder()
+                    .title(t)
+                    .use_markup(false)
+                    .activatable(true)
+                    .build();
                 let win_c = win_nh.clone();
                 let db_c = db_nh.clone();
                 let on_res_c = on_res_nh.clone();

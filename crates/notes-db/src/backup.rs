@@ -409,8 +409,8 @@ pub fn replace_database_files_wal_safe(
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "db_path has no parent"))?;
     ensure_private_dir(data_dir)?;
 
-    let ts = Utc::now().format("%Y%m%d-%H%M%S").to_string();
-    let safety_dir = data_dir.join(format!("pre-restore-{ts}"));
+    let ts = Utc::now().format("%Y%m%d-%H%M%S-%6f").to_string();
+    let safety_dir = data_dir.join(format!("pre-restore-{ts}-{}", std::process::id()));
     ensure_private_dir(&safety_dir)?;
 
     let db_name = db_path
@@ -422,15 +422,26 @@ pub fn replace_database_files_wal_safe(
         let src = data_dir.join(format!("{db_name}{suffix}"));
         if src.exists() {
             let dst = safety_dir.join(format!("{db_name}{suffix}"));
-            fs::rename(&src, &dst)?;
+            if let Err(err) = fs::rename(&src, &dst) {
+                let _ = rollback_database_files_from_safety_dir(db_path, &safety_dir);
+                return Err(err.into());
+            }
         }
     }
 
     let tmp_target = data_dir.join(format!("{db_name}.restore.partial"));
-    fs::copy(verified_backup_db, &tmp_target)?;
-    set_private_file_perms(&tmp_target)?;
-    fs::rename(&tmp_target, db_path)?;
-    set_private_file_perms(db_path)?;
+    let copy_res: Result<(), DbError> = (|| {
+        fs::copy(verified_backup_db, &tmp_target)?;
+        set_private_file_perms(&tmp_target)?;
+        fs::rename(&tmp_target, db_path)?;
+        set_private_file_perms(db_path)?;
+        Ok(())
+    })();
+    if let Err(err) = copy_res {
+        let _ = fs::remove_file(&tmp_target);
+        let _ = rollback_database_files_from_safety_dir(db_path, &safety_dir);
+        return Err(err);
+    }
 
     Ok(safety_dir)
 }

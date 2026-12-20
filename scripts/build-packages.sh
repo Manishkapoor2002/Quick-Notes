@@ -7,13 +7,18 @@ cd "$ROOT_DIR"
 export PATH="$HOME/.cargo/bin:$PATH"
 
 echo "==> Running workspace tests..."
-cargo test --workspace
+cargo test --workspace --locked
+
+if command -v cargo-deny >/dev/null 2>&1; then
+    echo "==> Checking supply-chain bans (deny.toml)..."
+    cargo deny check bans
+fi
 
 echo "==> Building release binary..."
 if command -v cargo-auditable >/dev/null 2>&1; then
-    cargo auditable build --release -p notes-ui
+    cargo auditable build --release --locked -p notes-ui
 else
-    cargo build --release -p notes-ui
+    cargo build --release --locked -p notes-ui
 fi
 
 if command -v cargo-deb >/dev/null 2>&1; then
