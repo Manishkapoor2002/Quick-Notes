@@ -9,10 +9,10 @@ use notes_db::DbHandle;
 
 use crate::dialogs::{show_insert_link_dialog, show_insert_table_dialog};
 use crate::rich_codec::{
-    TAG_BOLD, TAG_CODE, TAG_ITALIC, TAG_STRIKETHROUGH, TAG_UNDERLINE, adjust_indent,
-    clear_selection_fg_color, clear_selection_formatting, get_or_create_color_tag,
+    DocUndoStack, TAG_BOLD, TAG_CODE, TAG_ITALIC, TAG_STRIKETHROUGH, TAG_UNDERLINE,
+    adjust_indent, clear_selection_fg_color, clear_selection_formatting, get_or_create_color_tag,
     handle_editor_enter, insert_checklist_at_cursor, insert_image_at_cursor,
-    insert_or_apply_hyperlink, insert_table_at_cursor, set_current_line_heading,
+    insert_or_apply_hyperlink, insert_table_at_cursor, load_rich_doc, set_current_line_heading,
     toggle_inline_tag, toggle_list_prefix,
 };
 
@@ -37,8 +37,10 @@ pub fn build_formatting_bar(
             .css_classes(["flat"])
             .build();
         let tv = text_view.clone();
+        let cb = on_checklist_toggled.clone();
         btn.connect_clicked(move |_| {
             toggle_inline_tag(&tv.buffer(), tag);
+            cb();
             tv.grab_focus();
         });
         bar.append(&btn);
@@ -76,8 +78,10 @@ pub fn build_formatting_bar(
             .build();
         let tv = text_view.clone();
         let pop = heading_pop.clone();
+        let cb = on_checklist_toggled.clone();
         b.connect_clicked(move |_| {
             set_current_line_heading(&tv.buffer(), lvl);
+            cb();
             pop.popdown();
             tv.grab_focus();
         });
@@ -94,7 +98,7 @@ pub fn build_formatting_bar(
     // Checklist button
     let check_btn = gtk4::Button::builder()
         .icon_name("checkbox-checked-symbolic")
-        .tooltip_text("Insert Checklist (Ctrl+Shift+C)")
+        .tooltip_text("Toggle Checklist (Ctrl+Shift+C)")
         .css_classes(["flat"])
         .build();
     {
@@ -110,13 +114,15 @@ pub fn build_formatting_bar(
     // Bullet list
     let bullet_btn = gtk4::Button::builder()
         .icon_name("view-list-bullet-symbolic")
-        .tooltip_text("Bulleted List")
+        .tooltip_text("Bulleted List (Ctrl+Shift+L)")
         .css_classes(["flat"])
         .build();
     {
         let tv = text_view.clone();
+        let cb = on_checklist_toggled.clone();
         bullet_btn.connect_clicked(move |_| {
             toggle_list_prefix(&tv.buffer(), false);
+            cb();
             tv.grab_focus();
         });
     }
@@ -125,13 +131,15 @@ pub fn build_formatting_bar(
     // Ordered list
     let ordered_btn = gtk4::Button::builder()
         .icon_name("view-list-ordered-symbolic")
-        .tooltip_text("Numbered List")
+        .tooltip_text("Numbered List (Ctrl+Shift+O)")
         .css_classes(["flat"])
         .build();
     {
         let tv = text_view.clone();
+        let cb = on_checklist_toggled.clone();
         ordered_btn.connect_clicked(move |_| {
             toggle_list_prefix(&tv.buffer(), true);
+            cb();
             tv.grab_focus();
         });
     }
@@ -155,11 +163,13 @@ pub fn build_formatting_bar(
             .build();
         let tv = text_view.clone();
         let pop = hl_pop.clone();
+        let cb = on_checklist_toggled.clone();
         b.connect_clicked(move |_| {
             let buf = tv.buffer();
             if let Some((start, end)) = buf.selection_bounds() {
                 if let Some(tag) = get_or_create_color_tag(&buf.tag_table(), false, hex) {
                     buf.apply_tag(&tag, &start, &end);
+                    cb();
                 }
             }
             pop.popdown();
@@ -186,8 +196,10 @@ pub fn build_formatting_bar(
     {
         let tv = text_view.clone();
         let pop = fg_pop.clone();
+        let cb = on_checklist_toggled.clone();
         fg_reset_btn.connect_clicked(move |_| {
             clear_selection_fg_color(&tv.buffer());
+            cb();
             pop.popdown();
             tv.grab_focus();
         });
@@ -208,12 +220,14 @@ pub fn build_formatting_bar(
             .build();
         let tv = text_view.clone();
         let pop = fg_pop.clone();
+        let cb = on_checklist_toggled.clone();
         b.connect_clicked(move |_| {
             let buf = tv.buffer();
             if let Some((start, end)) = buf.selection_bounds() {
                 clear_selection_fg_color(&buf);
                 if let Some(tag) = get_or_create_color_tag(&buf.tag_table(), true, hex) {
                     buf.apply_tag(&tag, &start, &end);
+                    cb();
                 }
             }
             pop.popdown();
@@ -237,12 +251,16 @@ pub fn build_formatting_bar(
         .build();
     {
         let tv = text_view.clone();
+        let cb = on_checklist_toggled.clone();
         link_btn.connect_clicked(move |_| {
             let buf = tv.buffer();
             let has_sel = buf.selection_bounds().is_some();
             let tv_c = tv.clone();
+            let cb_c = cb.clone();
             show_insert_link_dialog(&tv, has_sel, move |label, url| {
-                insert_or_apply_hyperlink(&tv_c.buffer(), &label, &url);
+                if insert_or_apply_hyperlink(&tv_c.buffer(), &label, &url) {
+                    cb_c();
+                }
                 tv_c.grab_focus();
             });
         });
@@ -277,6 +295,7 @@ pub fn build_formatting_bar(
         .build();
     {
         let tv = text_view.clone();
+        let cb = on_checklist_toggled.clone();
         img_btn.connect_clicked(move |_| {
             let filter = gtk4::FileFilter::new();
             filter.set_name(Some("Images (PNG, JPEG, WebP, GIF, SVG)"));
@@ -289,11 +308,13 @@ pub fn build_formatting_bar(
                 .build();
             let parent = tv.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
             let tv_c = tv.clone();
+            let cb_c = cb.clone();
             dialog.open(parent.as_ref(), None::<&gtk4::gio::Cancellable>, move |res| {
                 if let Ok(file) = res {
                     if let Some(src_path) = file.path() {
                         if let Ok(saved) = notes_desktop::screenshot::import_image_to_media(&src_path) {
                             insert_image_at_cursor(&tv_c, &saved);
+                            cb_c();
                             tv_c.grab_focus();
                         }
                     }
@@ -311,11 +332,14 @@ pub fn build_formatting_bar(
         .build();
     {
         let tv = text_view.clone();
+        let cb = on_checklist_toggled.clone();
         shot_btn.connect_clicked(move |_| {
             let tv_c = tv.clone();
+            let cb_c = cb.clone();
             notes_desktop::screenshot::capture_screenshot_async(move |res| {
                 if let Ok(saved) = res {
                     insert_image_at_cursor(&tv_c, &saved);
+                    cb_c();
                     tv_c.grab_focus();
                 }
             });
@@ -351,8 +375,10 @@ pub fn build_formatting_bar(
         .build();
     {
         let tv = text_view.clone();
+        let cb = on_checklist_toggled.clone();
         clear_btn.connect_clicked(move |_| {
             clear_selection_formatting(&tv.buffer());
+            cb();
             tv.grab_focus();
         });
     }
@@ -403,11 +429,12 @@ pub fn matches_shortcut(key: gdk::Key, mods: gdk::ModifierType, accel: &str) -> 
     (mods & relevant) == (parsed_mods & relevant) && key.to_lower() == parsed_key.to_lower()
 }
 
-/// Attaches editor keyboard shortcuts (`Ctrl+B/I/U/X/Y`, `Ctrl+Shift+X/C/L/O/Arrows`, `Tab`/`Shift+Tab`).
+/// Attaches editor keyboard shortcuts (`Ctrl+B/I/U/K/X/Y/Z`, `Ctrl+Shift+X/C/L/O/Z/Arrows`, `Tab`/`Shift+Tab`).
 pub fn attach_editor_shortcuts(
     text_view: &gtk4::TextView,
     on_checklist_toggled: Rc<dyn Fn()>,
     shortcuts: Rc<RefCell<ShortcutConfig>>,
+    undo_stack: Rc<RefCell<DocUndoStack>>,
 ) {
     let ctrl = gtk4::EventControllerKey::new();
     ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
@@ -420,6 +447,7 @@ pub fn attach_editor_shortcuts(
 
         if matches_shortcut(key, mods, &cfg.strikethrough) {
             toggle_inline_tag(&tv.buffer(), TAG_STRIKETHROUGH);
+            on_checklist_toggled();
             return glib::Propagation::Stop;
         }
         if matches_shortcut(key, mods, &cfg.checklist) {
@@ -428,30 +456,38 @@ pub fn attach_editor_shortcuts(
         }
         if matches_shortcut(key, mods, &cfg.bullet_list) {
             toggle_list_prefix(&tv.buffer(), false);
+            on_checklist_toggled();
             return glib::Propagation::Stop;
         }
         if matches_shortcut(key, mods, &cfg.numbered_list) {
             toggle_list_prefix(&tv.buffer(), true);
+            on_checklist_toggled();
             return glib::Propagation::Stop;
         }
         if matches_shortcut(key, mods, &cfg.bold) {
             toggle_inline_tag(&tv.buffer(), TAG_BOLD);
+            on_checklist_toggled();
             return glib::Propagation::Stop;
         }
         if matches_shortcut(key, mods, &cfg.italic) {
             toggle_inline_tag(&tv.buffer(), TAG_ITALIC);
+            on_checklist_toggled();
             return glib::Propagation::Stop;
         }
         if matches_shortcut(key, mods, &cfg.underline) {
             toggle_inline_tag(&tv.buffer(), TAG_UNDERLINE);
+            on_checklist_toggled();
             return glib::Propagation::Stop;
         }
         if matches_shortcut(key, mods, &cfg.hyperlink) {
             if tv.is_editable() {
                 let has_sel = tv.buffer().selection_bounds().is_some();
                 let tv_c = tv.clone();
+                let cb_c = on_checklist_toggled.clone();
                 show_insert_link_dialog(&tv, has_sel, move |label, url| {
-                    insert_or_apply_hyperlink(&tv_c.buffer(), &label, &url);
+                    if insert_or_apply_hyperlink(&tv_c.buffer(), &label, &url) {
+                        cb_c();
+                    }
                     tv_c.grab_focus();
                 });
                 return glib::Propagation::Stop;
@@ -460,14 +496,32 @@ pub fn attach_editor_shortcuts(
         if matches_shortcut(key, mods, &cfg.cut) {
             if tv.is_editable() {
                 tv.emit_cut_clipboard();
+                on_checklist_toggled();
                 return glib::Propagation::Stop;
             }
         }
-        if matches_shortcut(key, mods, &cfg.redo) {
+        if has_ctrl && !has_shift && matches!(key, gdk::Key::z | gdk::Key::Z) {
             if tv.is_editable() {
-                let buf = tv.buffer();
-                if buf.can_redo() {
-                    buf.redo();
+                let prev = undo_stack.borrow_mut().undo();
+                if let Some(prev_doc) = prev {
+                    undo_stack.borrow_mut().restoring = true;
+                    load_rich_doc(&tv, &prev_doc, on_checklist_toggled.clone());
+                    undo_stack.borrow_mut().restoring = false;
+                    on_checklist_toggled();
+                }
+                return glib::Propagation::Stop;
+            }
+        }
+        if matches_shortcut(key, mods, &cfg.redo)
+            || (has_ctrl && has_shift && matches!(key, gdk::Key::z | gdk::Key::Z))
+        {
+            if tv.is_editable() {
+                let next = undo_stack.borrow_mut().redo();
+                if let Some(next_doc) = next {
+                    undo_stack.borrow_mut().restoring = true;
+                    load_rich_doc(&tv, &next_doc, on_checklist_toggled.clone());
+                    undo_stack.borrow_mut().restoring = false;
+                    on_checklist_toggled();
                 }
                 return glib::Propagation::Stop;
             }
@@ -491,11 +545,13 @@ pub fn attach_editor_shortcuts(
         } else if key == gdk::Key::ISO_Left_Tab || (has_shift && key == gdk::Key::Tab) {
             if tv.is_editable() {
                 adjust_indent(&tv.buffer(), -1);
+                on_checklist_toggled();
                 return glib::Propagation::Stop;
             }
         } else if key == gdk::Key::Tab {
             if tv.is_editable() {
                 adjust_indent(&tv.buffer(), 1);
+                on_checklist_toggled();
                 return glib::Propagation::Stop;
             }
         } else if (key == gdk::Key::Return || key == gdk::Key::KP_Enter)
@@ -504,6 +560,7 @@ pub fn attach_editor_shortcuts(
             && tv.is_editable()
         {
             if handle_editor_enter(&tv, on_checklist_toggled.clone()) {
+                on_checklist_toggled();
                 return glib::Propagation::Stop;
             }
         }

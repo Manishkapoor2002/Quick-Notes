@@ -113,7 +113,7 @@ impl FindBar {
 
 pub fn build_find_bar(text_view: &gtk4::TextView) -> FindBar {
     let entry = gtk4::SearchEntry::builder()
-        .placeholder_text("Find in note…")
+        .placeholder_text("Find in note… (Ctrl+F)")
         .hexpand(true)
         .build();
     let count_lbl = gtk4::Label::builder()

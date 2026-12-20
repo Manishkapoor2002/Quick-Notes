@@ -207,3 +207,49 @@ pub fn show_insert_table_dialog(
 
     dialog.present(Some(parent));
 }
+
+/// Confirms moving a note to Trash or permanently deleting it.
+pub fn show_delete_note_dialog(
+    parent: &impl IsA<gtk4::Widget>,
+    note_title: &str,
+    is_permanent: bool,
+    on_confirm: impl Fn() + 'static,
+) {
+    let display_title = if note_title.trim().is_empty() {
+        "Untitled Note"
+    } else {
+        note_title.trim()
+    };
+    let (heading, body, action_label) = if is_permanent {
+        (
+            format!("Delete \"{display_title}\" Permanently?"),
+            "This note will be permanently deleted and cannot be recovered from Trash.",
+            "Delete Permanently",
+        )
+    } else {
+        (
+            format!("Move \"{display_title}\" to Trash?"),
+            "You can restore this note later from the Trash section.",
+            "Move to Trash",
+        )
+    };
+
+    let dialog = adw::AlertDialog::builder()
+        .heading(heading)
+        .body(body)
+        .build();
+
+    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("delete", action_label);
+    dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+
+    dialog.connect_response(None, move |_, response| {
+        if response == "delete" {
+            on_confirm();
+        }
+    });
+
+    dialog.present(Some(parent));
+}
