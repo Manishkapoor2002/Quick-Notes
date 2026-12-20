@@ -22,8 +22,12 @@ fn restore_undo_entry(
     undo_stack: &Rc<RefCell<DocUndoStack>>,
     entry: &UndoEntry,
     on_changed: &Rc<dyn Fn()>,
+    on_restore_meta: Option<&Rc<dyn Fn(&UndoEntry)>>,
 ) {
     undo_stack.borrow_mut().restoring = true;
+    if let Some(meta_cb) = on_restore_meta {
+        meta_cb(entry);
+    }
     if tv.has_css_class("md-raw-editor") {
         let md = notes_core::rich_doc_to_markdown("", &entry.doc);
         let raw_doc = notes_core::RichDoc::from_plain_text(md.trim_end_matches('\n'));
@@ -35,6 +39,7 @@ fn restore_undo_entry(
     restore_cursor_offset(&tv.buffer(), entry.cursor_offset);
     on_changed();
     undo_stack.borrow_mut().restoring = false;
+    undo_stack.borrow().notify();
 }
 
 /// Performs undo on `text_view` without wiping the redo stack.
@@ -42,12 +47,16 @@ pub fn perform_undo(
     tv: &gtk4::TextView,
     undo_stack: &Rc<RefCell<DocUndoStack>>,
     on_changed: &Rc<dyn Fn()>,
+    on_restore_meta: Option<&Rc<dyn Fn(&UndoEntry)>>,
 ) {
     if !tv.is_editable() {
         return;
     }
-    if let Some(entry) = undo_stack.borrow_mut().undo() {
-        restore_undo_entry(tv, undo_stack, &entry, on_changed);
+    let entry = undo_stack.borrow_mut().undo();
+    if let Some(entry) = entry {
+        restore_undo_entry(tv, undo_stack, &entry, on_changed, on_restore_meta);
+    } else {
+        undo_stack.borrow().notify();
     }
 }
 
@@ -56,12 +65,16 @@ pub fn perform_redo(
     tv: &gtk4::TextView,
     undo_stack: &Rc<RefCell<DocUndoStack>>,
     on_changed: &Rc<dyn Fn()>,
+    on_restore_meta: Option<&Rc<dyn Fn(&UndoEntry)>>,
 ) {
     if !tv.is_editable() {
         return;
     }
-    if let Some(entry) = undo_stack.borrow_mut().redo() {
-        restore_undo_entry(tv, undo_stack, &entry, on_changed);
+    let entry = undo_stack.borrow_mut().redo();
+    if let Some(entry) = entry {
+        restore_undo_entry(tv, undo_stack, &entry, on_changed, on_restore_meta);
+    } else {
+        undo_stack.borrow().notify();
     }
 }
 
@@ -70,6 +83,7 @@ pub fn build_formatting_bar(
     text_view: &gtk4::TextView,
     on_checklist_toggled: Rc<dyn Fn()>,
     undo_stack: Rc<RefCell<DocUndoStack>>,
+    on_restore_meta: Option<Rc<dyn Fn(&UndoEntry)>>,
 ) -> gtk4::Box {
     let bar = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
@@ -90,8 +104,9 @@ pub fn build_formatting_bar(
         let tv = text_view.clone();
         let us = undo_stack.clone();
         let cb = on_checklist_toggled.clone();
+        let rm = on_restore_meta.clone();
         undo_btn.connect_clicked(move |_| {
-            perform_undo(&tv, &us, &cb);
+            perform_undo(&tv, &us, &cb, rm.as_ref());
             tv.grab_focus();
         });
     }
@@ -107,8 +122,9 @@ pub fn build_formatting_bar(
         let tv = text_view.clone();
         let us = undo_stack.clone();
         let cb = on_checklist_toggled.clone();
+        let rm = on_restore_meta.clone();
         redo_btn.connect_clicked(move |_| {
-            perform_redo(&tv, &us, &cb);
+            perform_redo(&tv, &us, &cb, rm.as_ref());
             tv.grab_focus();
         });
     }
@@ -523,12 +539,60 @@ pub fn matches_shortcut(key: gdk::Key, mods: gdk::ModifierType, accel: &str) -> 
     (mods & relevant) == (parsed_mods & relevant) && key.to_lower() == parsed_key.to_lower()
 }
 
-/// Attaches editor keyboard shortcuts (`Ctrl+B/I/U/K/X/Y/Z`, `Ctrl+Shift+X/C/L/O/Z/Arrows`, `Tab`/`Shift+Tab`).
+/// Attaches `Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z` to any container (e.g., `editor_vbox`),
+/// deferring widget reconstruction via `glib::idle_add_local_once` so GTK4 never destroys
+/// anchored child widgets synchronously during key-event dispatch.
+pub fn attach_undo_redo_shortcuts(
+    container: &impl IsA<gtk4::Widget>,
+    text_view: &gtk4::TextView,
+    on_changed: Rc<dyn Fn()>,
+    shortcuts: Rc<RefCell<ShortcutConfig>>,
+    undo_stack: Rc<RefCell<DocUndoStack>>,
+    on_restore_meta: Option<Rc<dyn Fn(&UndoEntry)>>,
+) {
+    let ctrl = gtk4::EventControllerKey::new();
+    ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    let tv = text_view.clone();
+    ctrl.connect_key_pressed(move |_, key, _, mods| {
+        if !tv.is_editable() {
+            return glib::Propagation::Proceed;
+        }
+        let has_ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
+        let has_shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
+        let cfg = shortcuts.borrow().clone();
+
+        if has_ctrl && !has_shift && matches!(key, gdk::Key::z | gdk::Key::Z) {
+            let tv_c = tv.clone();
+            let us_c = undo_stack.clone();
+            let cb_c = on_changed.clone();
+            let rm_c = on_restore_meta.clone();
+            glib::idle_add_local_once(move || {
+                perform_undo(&tv_c, &us_c, &cb_c, rm_c.as_ref());
+            });
+            return glib::Propagation::Stop;
+        }
+        if matches_shortcut(key, mods, &cfg.redo)
+            || (has_ctrl && has_shift && matches!(key, gdk::Key::z | gdk::Key::Z))
+        {
+            let tv_c = tv.clone();
+            let us_c = undo_stack.clone();
+            let cb_c = on_changed.clone();
+            let rm_c = on_restore_meta.clone();
+            glib::idle_add_local_once(move || {
+                perform_redo(&tv_c, &us_c, &cb_c, rm_c.as_ref());
+            });
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    container.add_controller(ctrl);
+}
+
+/// Attaches editor keyboard shortcuts (`Ctrl+B/I/U/K/X`, `Ctrl+Shift+X/C/L/O/Arrows`, `Tab`/`Shift+Tab`).
 pub fn attach_editor_shortcuts(
     text_view: &gtk4::TextView,
     on_checklist_toggled: Rc<dyn Fn()>,
     shortcuts: Rc<RefCell<ShortcutConfig>>,
-    undo_stack: Rc<RefCell<DocUndoStack>>,
 ) {
     let ctrl = gtk4::EventControllerKey::new();
     ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
@@ -621,20 +685,6 @@ pub fn attach_editor_shortcuts(
                         return glib::Propagation::Stop;
                     }
                 }
-            }
-        }
-        if has_ctrl && !has_shift && matches!(key, gdk::Key::z | gdk::Key::Z) {
-            if tv.is_editable() {
-                perform_undo(&tv, &undo_stack, &on_checklist_toggled);
-                return glib::Propagation::Stop;
-            }
-        }
-        if matches_shortcut(key, mods, &cfg.redo)
-            || (has_ctrl && has_shift && matches!(key, gdk::Key::z | gdk::Key::Z))
-        {
-            if tv.is_editable() {
-                perform_redo(&tv, &undo_stack, &on_checklist_toggled);
-                return glib::Propagation::Stop;
             }
         }
 

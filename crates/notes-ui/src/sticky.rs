@@ -11,7 +11,9 @@ use notes_core::{NewNote, Note, NoteStyle, RichDoc};
 use notes_db::DbHandle;
 
 use crate::appearance::{apply_note_style, build_appearance_popover};
-use crate::formatting_bar::{attach_editor_shortcuts, load_shortcut_config};
+use crate::formatting_bar::{
+    attach_editor_shortcuts, attach_undo_redo_shortcuts, load_shortcut_config,
+};
 use crate::rich_codec::{
     DocUndoStack, attach_link_click_handler, create_tag_table, cursor_char_offset,
     extract_rich_doc, load_rich_doc,
@@ -196,7 +198,13 @@ fn build_sticky_window(
             let buf = text_view.buffer();
             let cursor_offset = cursor_char_offset(&buf);
             let doc = extract_rich_doc(&buf);
-            undo_s.borrow_mut().push_with_cursor(doc.clone(), cursor_offset);
+            undo_s.borrow_mut().push_full(
+                title.clone(),
+                doc.clone(),
+                notes_core::NoteStyle::default(),
+                cursor_offset,
+            );
+            undo_s.borrow().notify();
             bus.publish(SyncEvent::NoteContentUpdated {
                 note_id,
                 title: title.clone(),
@@ -225,7 +233,15 @@ fn build_sticky_window(
     *is_syncing.borrow_mut() = false;
 
     let shortcuts = Rc::new(RefCell::new(load_shortcut_config(&db)));
-    attach_editor_shortcuts(&text_view, schedule_save.clone(), shortcuts, undo_stack);
+    attach_editor_shortcuts(&text_view, schedule_save.clone(), shortcuts.clone());
+    attach_undo_redo_shortcuts(
+        &surface,
+        &text_view,
+        schedule_save.clone(),
+        shortcuts,
+        undo_stack,
+        None,
+    );
     attach_link_click_handler(&text_view);
 
     // Wire edits

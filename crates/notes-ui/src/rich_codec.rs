@@ -5,12 +5,14 @@ use gtk4::gdk;
 use gtk4::glib::translate::IntoGlib;
 use gtk4::pango;
 use gtk4::prelude::*;
-use notes_core::{Block, BlockType, Mark, RICH_DOC_VERSION, RichDoc, Span, char_len};
+use notes_core::{Block, BlockType, Mark, NoteStyle, RICH_DOC_VERSION, RichDoc, Span, char_len};
 
-/// Snapshot entry in `DocUndoStack` preserving both document state and cursor offset.
+/// Snapshot entry in `DocUndoStack` preserving title, document, appearance style, and cursor offset.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UndoEntry {
+    pub title: String,
     pub doc: RichDoc,
+    pub style: NoteStyle,
     pub cursor_offset: i32,
 }
 
@@ -30,7 +32,7 @@ impl DocUndoStack {
         self.notify();
     }
 
-    fn notify(&self) {
+    pub fn notify(&self) {
         if let Some(cb) = &self.on_change {
             cb(self.can_undo(), self.can_redo());
         }
@@ -45,32 +47,41 @@ impl DocUndoStack {
     }
 
     pub fn reset(&mut self, initial: RichDoc) {
+        self.reset_full(String::new(), initial, NoteStyle::default());
+    }
+
+    pub fn reset_full(&mut self, title: String, initial: RichDoc, style: NoteStyle) {
         self.undo.clear();
         self.redo.clear();
         self.undo.push(UndoEntry {
+            title,
             doc: initial,
+            style,
             cursor_offset: 0,
         });
-        self.notify();
     }
 
-    pub fn push(&mut self, doc: RichDoc) {
-        self.push_with_cursor(doc, 0);
-    }
-
-    pub fn push_with_cursor(&mut self, doc: RichDoc, cursor_offset: i32) {
+    pub fn push_full(&mut self, title: String, doc: RichDoc, style: NoteStyle, cursor_offset: i32) {
         if self.restoring {
             return;
         }
-        if self.undo.last().map(|e| &e.doc) == Some(&doc) {
+        if self
+            .undo
+            .last()
+            .is_some_and(|e| e.title == title && e.doc == doc && e.style == style)
+        {
             return;
         }
-        self.undo.push(UndoEntry { doc, cursor_offset });
+        self.undo.push(UndoEntry {
+            title,
+            doc,
+            style,
+            cursor_offset,
+        });
         if self.undo.len() > 100 {
             self.undo.remove(0);
         }
         self.redo.clear();
-        self.notify();
     }
 
     pub fn undo(&mut self) -> Option<UndoEntry> {
@@ -79,15 +90,12 @@ impl DocUndoStack {
         }
         let current = self.undo.pop()?;
         self.redo.push(current);
-        let prev = self.undo.last().cloned();
-        self.notify();
-        prev
+        self.undo.last().cloned()
     }
 
     pub fn redo(&mut self) -> Option<UndoEntry> {
         let next = self.redo.pop()?;
         self.undo.push(next.clone());
-        self.notify();
         Some(next)
     }
 }

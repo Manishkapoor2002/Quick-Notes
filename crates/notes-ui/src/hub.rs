@@ -25,13 +25,14 @@ use crate::dialogs::{
 };
 use crate::find_bar::{FindBar, build_find_bar};
 use crate::formatting_bar::{
-    attach_editor_shortcuts, build_formatting_bar, load_shortcut_config, matches_shortcut,
+    attach_editor_shortcuts, attach_undo_redo_shortcuts, build_formatting_bar, load_shortcut_config,
+    matches_shortcut,
 };
 use crate::history_ui::{show_commit_note_dialog, show_note_history_dialog};
 use crate::pdf_export::export_note_to_pdf;
 use crate::rich_codec::{
-    DocUndoStack, apply_markdown_syntax_highlighting, attach_link_click_handler, create_tag_table,
-    cursor_char_offset, extract_rich_doc, load_rich_doc,
+    DocUndoStack, UndoEntry, apply_markdown_syntax_highlighting, attach_link_click_handler,
+    create_tag_table, cursor_char_offset, extract_rich_doc, load_rich_doc,
 };
 use crate::sticky::StickyManager;
 use crate::sync_bus::{SyncBus, SyncEvent};
@@ -668,11 +669,60 @@ pub fn build_main_hub(
             schedule_debounced_save(&s, &wc);
         })
     };
+    let on_restore_meta: Rc<dyn Fn(&UndoEntry)> = {
+        let s = state.clone();
+        let wc = widgets.clone();
+        Rc::new(move |entry: &UndoEntry| {
+            let prev_loading = s.borrow().is_loading_note;
+            s.borrow_mut().is_loading_note = true;
+            if wc.title_entry.text() != entry.title {
+                wc.title_entry.set_text(&entry.title);
+            }
+            let (note_id, style_changed, db, bus, src_id) = {
+                let mut st = s.borrow_mut();
+                let changed = st.selected_note_style != entry.style;
+                if changed {
+                    st.selected_note_style = entry.style.clone();
+                }
+                (
+                    st.selected_note_id,
+                    changed,
+                    st.db.clone(),
+                    st.bus.clone(),
+                    st.hub_source_id,
+                )
+            };
+            if style_changed && let Some(id) = note_id {
+                apply_note_style(id, &entry.style, &wc.editor_vbox, &wc.text_view);
+                let _ = db.update_note_style(id, entry.style.clone());
+                bus.publish(SyncEvent::NoteStyleUpdated {
+                    note_id: id,
+                    style: entry.style.clone(),
+                    source_id: src_id,
+                });
+                refresh_notes_list(&s, &wc);
+            }
+            s.borrow_mut().is_loading_note = prev_loading;
+        })
+    };
     *on_replace_slot.borrow_mut() = Some(on_checklist_toggled.clone());
-    let fmt_bar = build_formatting_bar(&text_view, on_checklist_toggled.clone(), undo_stack.clone());
+    let fmt_bar = build_formatting_bar(
+        &text_view,
+        on_checklist_toggled.clone(),
+        undo_stack.clone(),
+        Some(on_restore_meta.clone()),
+    );
     editor_vbox.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
     editor_vbox.append(&fmt_bar);
-    attach_editor_shortcuts(&text_view, on_checklist_toggled, shortcuts, undo_stack);
+    attach_editor_shortcuts(&text_view, on_checklist_toggled.clone(), shortcuts.clone());
+    attach_undo_redo_shortcuts(
+        &editor_vbox,
+        &text_view,
+        on_checklist_toggled,
+        shortcuts,
+        undo_stack.clone(),
+        Some(on_restore_meta),
+    );
     attach_link_click_handler(&text_view);
 
     // Note Appearance Popover
@@ -684,7 +734,7 @@ pub fn build_main_hub(
             &window,
             Rc::new(move || s_get.borrow().selected_note_style.clone()),
             Rc::new(move |new_style| {
-                let (db, note_id, bus, src_id) = {
+                let (db, note_id, bus, src_id, undo_rc, mode) = {
                     let st = s_set.borrow();
                     if is_selected_note_locked_ref(&st) {
                         return;
@@ -697,9 +747,27 @@ pub fn build_main_hub(
                         st.selected_note_id,
                         st.bus.clone(),
                         st.hub_source_id,
+                        st.undo_stack.clone(),
+                        st.editor_mode,
                     )
                 };
                 if let Some(id) = note_id {
+                    let title = wc.title_entry.text().to_string();
+                    let buf = wc.text_view.buffer();
+                    let doc = if matches!(mode, EditorMode::MarkdownRaw | EditorMode::MarkdownSplit) {
+                        let raw = buf.text(&buf.start_iter(), &buf.end_iter(), false).to_string();
+                        markdown_body_to_rich_doc(&raw)
+                    } else {
+                        extract_rich_doc(&buf)
+                    };
+                    let cursor_offset = cursor_char_offset(&buf);
+                    undo_rc.borrow_mut().push_full(
+                        title,
+                        doc,
+                        new_style.clone(),
+                        cursor_offset,
+                    );
+                    undo_rc.borrow().notify();
                     apply_note_style(id, &new_style, &wc.editor_vbox, &wc.text_view);
                     let _ = db.update_note_style(id, new_style.clone());
                     bus.publish(SyncEvent::NoteStyleUpdated {
@@ -1848,7 +1916,12 @@ fn load_note_into_editor(state: &Rc<RefCell<HubState>>, w: &HubWidgets, note_id:
     w.title_entry.set_text(&note.title);
     let doc = RichDoc::from_json(&note.body_json)
         .unwrap_or_else(|_| RichDoc::from_plain_text(&note.plain_text));
-    state.borrow().undo_stack.borrow_mut().reset(doc.clone());
+    state
+        .borrow()
+        .undo_stack
+        .borrow_mut()
+        .reset_full(note.title.clone(), doc.clone(), note.style.clone());
+    state.borrow().undo_stack.borrow().notify();
     let s_cb = state.clone();
     let w_cb = w.clone();
     load_rich_doc(
@@ -1986,16 +2059,20 @@ fn schedule_debounced_save(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
     update_editor_stats(&w.stats_label, &doc.to_plain_text());
 
     let cursor_offset = cursor_char_offset(&buf);
-    let (bus, src) = {
+    let (bus, src, undo_rc) = {
         let mut s = state.borrow_mut();
-        s.undo_stack.borrow_mut().push_with_cursor(doc.clone(), cursor_offset);
+        let style = s.selected_note_style.clone();
+        s.undo_stack
+            .borrow_mut()
+            .push_full(title.clone(), doc.clone(), style, cursor_offset);
         s.dirty_note = Some((note_id, title.clone(), doc.clone()));
         let src = s.hub_source_id;
         if let Some(deb_src) = s.debounce_source.take() {
             deb_src.remove();
         }
-        (s.bus.clone(), src)
+        (s.bus.clone(), src, s.undo_stack.clone())
     };
+    undo_rc.borrow().notify();
     bus.publish(SyncEvent::NoteContentUpdated {
         note_id,
         title,
