@@ -178,6 +178,14 @@ enum DbCommand {
         revision_id: i64,
         reply: Reply<Note>,
     },
+    DeleteNoteRevision {
+        revision_id: i64,
+        reply: Reply<()>,
+    },
+    PruneAutoNoteRevisions {
+        note_id: i64,
+        reply: Reply<usize>,
+    },
     CreateFolderRevision {
         folder_id: i64,
         summary: String,
@@ -646,6 +654,23 @@ fn run_actor_loop(
                 };
                 let _ = reply.send(res);
             }
+            DbCommand::DeleteNoteRevision { revision_id, reply } => {
+                let res = match conn.as_ref() {
+                    Some(c) => {
+                        repo::delete_note_revision(c, revision_id).inspect(|_| write_generation += 1)
+                    }
+                    None => Err(DbError::ActorStopped),
+                };
+                let _ = reply.send(res);
+            }
+            DbCommand::PruneAutoNoteRevisions { note_id, reply } => {
+                let res = match conn.as_ref() {
+                    Some(c) => repo::prune_auto_note_revisions(c, note_id)
+                        .inspect(|_| write_generation += 1),
+                    None => Err(DbError::ActorStopped),
+                };
+                let _ = reply.send(res);
+            }
             DbCommand::CreateFolderRevision {
                 folder_id,
                 summary,
@@ -1003,6 +1028,14 @@ impl DbHandle {
 
     pub fn restore_note_revision(&self, revision_id: i64) -> Result<Note, DbError> {
         self.call(|reply| DbCommand::RestoreNoteRevision { revision_id, reply })
+    }
+
+    pub fn delete_note_revision(&self, revision_id: i64) -> Result<(), DbError> {
+        self.call(|reply| DbCommand::DeleteNoteRevision { revision_id, reply })
+    }
+
+    pub fn prune_auto_note_revisions(&self, note_id: i64) -> Result<usize, DbError> {
+        self.call(|reply| DbCommand::PruneAutoNoteRevisions { note_id, reply })
     }
 
     pub fn create_folder_revision(

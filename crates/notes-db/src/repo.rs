@@ -110,27 +110,39 @@ pub fn update_note_content(
     let plain_text = doc.to_plain_text();
     let now = now_unix_secs();
 
-    let latest: Option<(String, String)> = conn
+    let latest: Option<(i64, String, String, i64, i64)> = conn
         .query_row(
-            "SELECT title, body_json FROM note_revisions WHERE note_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 1",
+            "SELECT id, title, body_json, is_manual, created_at
+             FROM note_revisions WHERE note_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 1",
             [note_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()?;
-    let changed = latest
-        .as_ref()
-        .is_none_or(|(lt, lb)| lt != title || lb != &body_json);
-    if changed {
-        let summary = if latest.is_none() {
-            "Initial auto-backup"
-        } else {
-            "Auto-saved edit"
-        };
-        conn.execute(
-            "INSERT INTO note_revisions (note_id, title, body_json, plain_text, change_summary, is_manual, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)",
-            params![note_id, title, body_json, plain_text, summary, now],
-        )?;
+    match latest {
+        None => {
+            conn.execute(
+                "INSERT INTO note_revisions (note_id, title, body_json, plain_text, change_summary, is_manual, created_at)
+                 VALUES (?1, ?2, ?3, ?4, 'Initial version', 0, ?5)",
+                params![note_id, title, body_json, plain_text, now],
+            )?;
+        }
+        Some((rev_id, lt, lb, is_manual, created_at)) if lt != title || lb != body_json => {
+            if is_manual == 0 && now.saturating_sub(created_at) < 300 {
+                conn.execute(
+                    "UPDATE note_revisions
+                     SET title = ?1, body_json = ?2, plain_text = ?3, change_summary = 'Auto-saved checkpoint', created_at = ?4
+                     WHERE id = ?5",
+                    params![title, body_json, plain_text, now, rev_id],
+                )?;
+            } else {
+                conn.execute(
+                    "INSERT INTO note_revisions (note_id, title, body_json, plain_text, change_summary, is_manual, created_at)
+                     VALUES (?1, ?2, ?3, ?4, 'Auto-saved checkpoint', 0, ?5)",
+                    params![note_id, title, body_json, plain_text, now],
+                )?;
+            }
+        }
+        Some(_) => {}
     }
 
     conn.execute(
@@ -668,6 +680,19 @@ pub fn list_note_revisions(conn: &Connection, note_id: i64) -> Result<Vec<NoteRe
         })
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+pub fn delete_note_revision(conn: &Connection, revision_id: i64) -> Result<(), DbError> {
+    conn.execute("DELETE FROM note_revisions WHERE id = ?1", [revision_id])?;
+    Ok(())
+}
+
+pub fn prune_auto_note_revisions(conn: &Connection, note_id: i64) -> Result<usize, DbError> {
+    let count = conn.execute(
+        "DELETE FROM note_revisions WHERE note_id = ?1 AND is_manual = 0",
+        [note_id],
+    )?;
+    Ok(count)
 }
 
 pub fn restore_note_revision(conn: &Connection, revision_id: i64) -> Result<Note, DbError> {

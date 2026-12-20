@@ -12,6 +12,7 @@ A fast, offline-first, strictly **zero-AI** sticky and rich-text notes applicati
 
 - **`Rich | MD | Split` Mode Switcher (`Ctrl+Shift+M`):** Unified `.linked` mode pill with monospace syntax-highlighted Raw Markdown (`MD`), side-by-side live rendered `Split` view, GFM table & `[label](url)` link roundtrip, and live Word / Char / Reading-Time status bar.
 - **Upgraded Undo/Redo & Trash Toast:** Fixed redo stack preservation across autosave, added toolbar Undo/Redo buttons with cursor restoration across Rich, MD, and Split modes, and added a `"Moved to Trash [Undo]"` toast.
+- **Git-like Commit History (`Ctrl+S`):** Coalesces rapid auto-saves into 5-minute checkpoints (eliminating per-keystroke history spam), adds an explicit **`Commit Version` (`Ctrl+S`)** button with custom commit messages, and supports deleting or pruning auto-checkpoints.
 - **UI & Sidebar Fixes:** Switched to `AdwOverlaySplitView` so uncollapsing the left sidebar keeps notes & editor visible, preserved folder selection on Polkit unlock, and center-aligned checklist checkboxes.
 - **Security Hardening:** Enforced Polkit gates across trashed locked folders, `Browse Notes…` history, and tray `Backup Now`; wired keyed SQLCipher interval/daily backups; and hardened `/usr/bin/pkexec` + UID lookup.
 

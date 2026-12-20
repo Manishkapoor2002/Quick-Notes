@@ -9,8 +9,48 @@ use notes_core::{FolderRevision, NoteRevision};
 use notes_db::DbHandle;
 use notes_desktop::auth::verify_system_password_async;
 
+/// Prompts for an optional commit message and creates a manual `note_revisions` commit.
+pub fn show_commit_note_dialog(
+    parent: &gtk4::Window,
+    db: DbHandle,
+    note_id: i64,
+    on_committed: Rc<dyn Fn()>,
+) {
+    let dlg = adw::AlertDialog::builder()
+        .heading("Commit Note Version")
+        .body("Save a named checkpoint in this note's version history.")
+        .build();
+    let entry = gtk4::Entry::builder()
+        .placeholder_text("Commit message (optional, e.g. Finished draft)")
+        .activates_default(true)
+        .margin_top(6)
+        .build();
+    dlg.set_extra_child(Some(&entry));
+    dlg.add_response("cancel", "Cancel");
+    dlg.add_response("commit", "Commit Version");
+    dlg.set_response_appearance("commit", adw::ResponseAppearance::Suggested);
+    dlg.set_default_response(Some("commit"));
+    dlg.set_close_response("cancel");
+
+    let e_clone = entry.clone();
+    dlg.connect_response(None, move |_, resp| {
+        if resp == "commit" {
+            let raw = e_clone.text().trim().to_string();
+            let msg = if raw.is_empty() {
+                "Manual commit".to_string()
+            } else {
+                raw
+            };
+            if db.create_note_revision(note_id, &msg, true).is_ok() {
+                on_committed();
+            }
+        }
+    });
+    dlg.present(Some(parent));
+}
+
 /// Presents the Git-like Version History dialog for a specific note:
-/// manual snapshots, timestamped history, preview, diff compare, and non-destructive restore.
+/// manual commits, timestamped history, preview, diff compare, and non-destructive restore.
 pub fn show_note_history_dialog(
     parent: &gtk4::Window,
     db: DbHandle,
@@ -26,11 +66,16 @@ pub fn show_note_history_dialog(
 
     let header = adw::HeaderBar::new();
     let snap_btn = gtk4::Button::builder()
-        .label("Save Snapshot")
-        .tooltip_text("Create a manual backup snapshot of this note")
+        .label("Commit Version")
+        .tooltip_text("Create a named manual commit in version history (Ctrl+S)")
         .css_classes(["suggested-action"])
         .build();
+    let prune_btn = gtk4::Button::builder()
+        .label("Prune Auto")
+        .tooltip_text("Delete all auto-saved checkpoints (preserves manual commits)")
+        .build();
     header.pack_start(&snap_btn);
+    header.pack_end(&prune_btn);
 
     let list_box = gtk4::ListBox::builder()
         .selection_mode(gtk4::SelectionMode::None)
@@ -51,12 +96,14 @@ pub fn show_note_history_dialog(
     toolbar.set_content(Some(&scroll));
     dialog.set_child(Some(&toolbar));
 
+    let refresh_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
     let refresh_list: Rc<dyn Fn()> = {
         let lb = list_box.clone();
         let db_c = db.clone();
         let win = parent.clone();
         let on_res = on_restored.clone();
         let dlg = dialog.clone();
+        let slot = refresh_slot.clone();
         Rc::new(move || {
             while let Some(child) = lb.first_child() {
                 lb.remove(&child);
@@ -80,6 +127,14 @@ pub fn show_note_history_dialog(
                     current_note.as_ref().map(|n| (n.title.as_str(), n.plain_text.as_str())),
                     is_locked,
                     on_res.clone(),
+                    {
+                        let slot_c = slot.clone();
+                        Rc::new(move || {
+                            if let Some(f) = slot_c.borrow().as_ref() {
+                                f();
+                            }
+                        })
+                    },
                     dlg.clone(),
                 );
                 lb.append(&row);
@@ -87,13 +142,23 @@ pub fn show_note_history_dialog(
         })
     };
 
+    *refresh_slot.borrow_mut() = Some(refresh_list.clone());
     refresh_list();
 
     {
+        let win_s = parent.clone();
         let db_s = db.clone();
         let rf = refresh_list.clone();
         snap_btn.connect_clicked(move |_| {
-            let _ = db_s.create_note_revision(note_id, "Manual snapshot", true);
+            let rf_c = rf.clone();
+            show_commit_note_dialog(&win_s, db_s.clone(), note_id, Rc::new(move || rf_c()));
+        });
+    }
+    {
+        let db_p = db.clone();
+        let rf = refresh_list.clone();
+        prune_btn.connect_clicked(move |_| {
+            let _ = db_p.prune_auto_note_revisions(note_id);
             rf();
         });
     }
@@ -108,6 +173,7 @@ fn build_note_revision_row(
     current_state: Option<(&str, &str)>,
     is_locked: bool,
     on_restored: Rc<dyn Fn()>,
+    on_deleted: Rc<dyn Fn()>,
     parent_dlg: adw::Dialog,
 ) -> adw::ActionRow {
     let ts = Local
@@ -115,13 +181,14 @@ fn build_note_revision_row(
         .single()
         .map(|dt| dt.format("%Y-%m-%d %H:%M:%S").to_string())
         .unwrap_or_default();
-    let kind = if rev.is_manual { "Manual" } else { "Auto" };
+    let kind = if rev.is_manual { "Commit" } else { "Auto" };
     let title = format!("v#{} • {}", rev.id, rev.change_summary);
     let subtitle = format!("{ts} • {kind} • Title: \"{}\"", rev.title);
 
     let row = adw::ActionRow::builder()
         .title(&title)
         .subtitle(&subtitle)
+        .use_markup(false)
         .build();
 
     let preview_btn = gtk4::Button::builder()
@@ -194,9 +261,25 @@ fn build_note_revision_row(
         });
     }
 
+    let del_rev_btn = gtk4::Button::builder()
+        .icon_name("edit-delete-symbolic")
+        .tooltip_text("Delete this revision")
+        .css_classes(["flat"])
+        .valign(gtk4::Align::Center)
+        .build();
+    {
+        let db_del = db.clone();
+        let rid = rev.id;
+        del_rev_btn.connect_clicked(move |_| {
+            let _ = db_del.delete_note_revision(rid);
+            on_deleted();
+        });
+    }
+
     row.add_suffix(&preview_btn);
     row.add_suffix(&diff_btn);
     row.add_suffix(&restore_btn);
+    row.add_suffix(&del_rev_btn);
     row
 }
 

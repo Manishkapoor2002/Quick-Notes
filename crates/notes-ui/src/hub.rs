@@ -27,7 +27,7 @@ use crate::find_bar::{FindBar, build_find_bar};
 use crate::formatting_bar::{
     attach_editor_shortcuts, build_formatting_bar, load_shortcut_config, matches_shortcut,
 };
-use crate::history_ui::show_note_history_dialog;
+use crate::history_ui::{show_commit_note_dialog, show_note_history_dialog};
 use crate::pdf_export::export_note_to_pdf;
 use crate::rich_codec::{
     DocUndoStack, apply_markdown_syntax_highlighting, attach_link_click_handler, create_tag_table,
@@ -111,6 +111,7 @@ struct HubWidgets {
     move_folder_pop_box: gtk4::Box,
     move_folder_pop: gtk4::Popover,
     history_btn: gtk4::Button,
+    commit_btn: gtk4::Button,
     appearance_btn: gtk4::MenuButton,
     add_tag_btn: gtk4::Button,
     popout_btn: gtk4::Button,
@@ -356,6 +357,10 @@ pub fn build_main_hub(
         .icon_name("document-open-recent-symbolic")
         .tooltip_text("Note Version History (Preview, Compare & Restore)")
         .build();
+    let commit_btn = gtk4::Button::builder()
+        .icon_name("document-save-symbolic")
+        .tooltip_text("Commit Version (Ctrl+S)")
+        .build();
     let appearance_btn = gtk4::MenuButton::builder()
         .icon_name("color-select-symbolic")
         .tooltip_text("Note Appearance (Color, Font, Spacing)")
@@ -411,6 +416,7 @@ pub fn build_main_hub(
     editor_header.pack_start(&lock_btn);
     editor_header.pack_start(&move_folder_btn);
     editor_header.pack_start(&history_btn);
+    editor_header.pack_start(&commit_btn);
     editor_header.pack_start(&add_tag_btn);
     editor_header.pack_start(&appearance_btn);
     editor_header.pack_start(&popout_btn);
@@ -638,6 +644,7 @@ pub fn build_main_hub(
         move_folder_pop_box,
         move_folder_pop,
         history_btn,
+        commit_btn,
         appearance_btn: appearance_btn.clone(),
         add_tag_btn,
         popout_btn,
@@ -1140,7 +1147,33 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         });
     }
 
-    // Note Version History dialog
+    // Note Version History dialog & Commit Version (Ctrl+S)
+    {
+        let state = state.clone();
+        let wc = w.clone();
+        let win = w.window.clone();
+        w.commit_btn.connect_clicked(move |_| {
+            if is_selected_note_locked(&state) {
+                return;
+            }
+            flush_dirty_now(&state);
+            let (db, note_id) = {
+                let s = state.borrow();
+                (s.db.clone(), s.selected_note_id)
+            };
+            let Some(note_id) = note_id else { return };
+            let win_gtk: gtk4::Window = win.clone().upcast();
+            let toast_ov = wc.toast_overlay.clone();
+            show_commit_note_dialog(
+                &win_gtk,
+                db,
+                note_id,
+                Rc::new(move || {
+                    toast_ov.add_toast(adw::Toast::new("Version committed"));
+                }),
+            );
+        });
+    }
     {
         let state = state.clone();
         let wc = w.clone();
@@ -1604,6 +1637,13 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                 return glib::Propagation::Stop;
             }
             if mods.contains(gdk::ModifierType::CONTROL_MASK)
+                && !mods.contains(gdk::ModifierType::SHIFT_MASK)
+                && matches!(key, gdk::Key::s | gdk::Key::S)
+            {
+                wc.commit_btn.emit_clicked();
+                return glib::Propagation::Stop;
+            }
+            if mods.contains(gdk::ModifierType::CONTROL_MASK)
                 && mods.contains(gdk::ModifierType::SHIFT_MASK)
                 && matches!(key, gdk::Key::m | gdk::Key::M)
             {
@@ -1786,6 +1826,7 @@ fn load_note_into_editor(state: &Rc<RefCell<HubState>>, w: &HubWidgets, note_id:
     w.pin_btn.set_sensitive(!effectively_locked);
     w.move_folder_btn.set_sensitive(!effectively_locked && !note.is_trashed);
     w.history_btn.set_sensitive(!effectively_locked);
+    w.commit_btn.set_sensitive(!effectively_locked && !note.is_trashed);
     w.add_tag_btn.set_sensitive(!effectively_locked);
     w.appearance_btn.set_sensitive(!effectively_locked);
     w.trash_btn.set_sensitive(!effectively_locked);
