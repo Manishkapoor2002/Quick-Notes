@@ -7,7 +7,8 @@ pub mod utf8;
 
 pub use error::CoreError;
 pub use export::{
-    export_notes_to_zip, markdown_to_rich_doc, rich_doc_to_markdown, rich_doc_to_plain_text,
+    export_notes_to_zip, markdown_body_to_rich_doc, markdown_to_rich_doc, rich_doc_to_markdown,
+    rich_doc_to_plain_text,
 };
 pub use fts::sanitize_fts5_query;
 pub use models::{

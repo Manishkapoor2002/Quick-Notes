@@ -11,7 +11,8 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use notes_core::{
     AppTheme, BackupPolicy, NewNote, Note, NoteFilter, NoteStyle, RichDoc, ShortcutConfig,
-    export_notes_to_zip, markdown_to_rich_doc, rich_doc_to_markdown, rich_doc_to_plain_text,
+    export_notes_to_zip, markdown_body_to_rich_doc, markdown_to_rich_doc, rich_doc_to_markdown,
+    rich_doc_to_plain_text,
 };
 use notes_db::DbHandle;
 use notes_desktop::auth::verify_system_password_async;
@@ -428,7 +429,15 @@ pub fn build_main_hub(
         .child(&text_view)
         .build();
 
-    let find_bar = build_find_bar(&text_view);
+    let on_replace_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    let find_bar = build_find_bar(&text_view, {
+        let slot = on_replace_slot.clone();
+        Rc::new(move || {
+            if let Some(cb) = slot.borrow().as_ref() {
+                cb();
+            }
+        })
+    });
 
     let editor_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     editor_vbox.append(&title_entry);
@@ -590,6 +599,7 @@ pub fn build_main_hub(
             schedule_debounced_save(&s, &wc);
         })
     };
+    *on_replace_slot.borrow_mut() = Some(on_checklist_toggled.clone());
     let fmt_bar = build_formatting_bar(&text_view, on_checklist_toggled.clone());
     editor_vbox.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
     editor_vbox.append(&fmt_bar);
@@ -1504,6 +1514,12 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                 wc.find_bar.open();
                 return glib::Propagation::Stop;
             }
+            if mods.contains(gdk::ModifierType::CONTROL_MASK)
+                && matches!(key, gdk::Key::h | gdk::Key::H)
+            {
+                wc.find_bar.open();
+                return glib::Propagation::Stop;
+            }
             glib::Propagation::Proceed
         });
         w.window.add_controller(key_ctrl);
@@ -1763,8 +1779,7 @@ fn switch_editor_mode(
     let buf = w.text_view.buffer();
     let current_doc = if prev_mode == EditorMode::MarkdownRaw {
         let raw = buf.text(&buf.start_iter(), &buf.end_iter(), false).to_string();
-        let (_, doc) = markdown_to_rich_doc(&raw);
-        doc
+        markdown_body_to_rich_doc(&raw)
     } else {
         extract_rich_doc(&buf)
     };
@@ -1827,8 +1842,7 @@ fn schedule_debounced_save(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
     let buf = w.text_view.buffer();
     let doc = if mode == EditorMode::MarkdownRaw {
         let raw = buf.text(&buf.start_iter(), &buf.end_iter(), false).to_string();
-        let (_, parsed) = markdown_to_rich_doc(&raw);
-        parsed
+        markdown_body_to_rich_doc(&raw)
     } else {
         extract_rich_doc(&buf)
     };
@@ -2026,10 +2040,33 @@ fn clear_editor_to_empty(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
 
 fn switch_section_filter(state: &Rc<RefCell<HubState>>, w: &HubWidgets, filter: NoteFilter) {
     flush_dirty_now(state);
-    {
+    let (relocked_folders, db, bus) = {
         let mut s = state.borrow_mut();
         s.filter = filter;
         s.selected_note_id = None;
+        let keep_fid = match filter {
+            NoteFilter::Folder(fid) => Some(fid),
+            _ => None,
+        };
+        let relocked: Vec<i64> = s
+            .unlocked_folders
+            .iter()
+            .copied()
+            .filter(|fid| Some(*fid) != keep_fid)
+            .collect();
+        for fid in &relocked {
+            s.unlocked_folders.remove(fid);
+        }
+        (relocked, s.db.clone(), s.bus.clone())
+    };
+    if !relocked_folders.is_empty() {
+        for fid in relocked_folders {
+            for n in db.list_notes(NoteFilter::Folder(fid)).unwrap_or_default() {
+                state.borrow_mut().unlocked_notes.remove(&n.id);
+                bus.publish(SyncEvent::NoteLocked { note_id: n.id });
+            }
+        }
+        refresh_folders(state, w);
     }
     w.empty_trash_btn.set_visible(matches!(filter, NoteFilter::Trash));
     refresh_notes_list(state, w);
