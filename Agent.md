@@ -24,11 +24,11 @@ It combines:
 
 | Area | Implemented Decision |
 |---|---|
-| **Windowing Model** | Hybrid: Unified Libadwaita Main Hub (`AdwNavigationSplitView`) + **"Pop Out as Sticky"** detached `AdwWindow`s synced in real time via `SyncBus` |
+| **Windowing Model** | Hybrid: Unified Libadwaita Main Hub (`AdwOverlaySplitView` + `AdwToastOverlay`) + **"Pop Out as Sticky"** detached `AdwWindow`s synced in real time via `SyncBus` |
 | **Target OS & Desktop** | **Ubuntu 26.04 LTS (GNOME 50, Wayland-only)** primary, with graceful fallback on Ubuntu 24.04 LTS (GNOME 46) |
-| **Editor Paradigm** | True WYSIWYG rich text (`GtkTextView` + `GtkTextTag` + `GtkTextChildAnchor`) backed by a versioned **JSON block-and-span AST (`RichDoc`)**, lossless Markdown Raw/Preview, `DocUndoStack`, interactive `GtkGrid` tables, and `cairo-rs` PDF export |
+| **Editor Paradigm** | True WYSIWYG rich text (`GtkTextView` + `GtkTextTag` + `GtkTextChildAnchor`) backed by a versioned **JSON block-and-span AST (`RichDoc`)**, **`Rich \| MD \| Split`** mode switcher (`Ctrl+Shift+M`) with live Markdown syntax highlighting & GFM table/link roundtrip, `DocUndoStack` with cursor tracking, interactive `GtkGrid` tables, and `cairo-rs` PDF export |
 | **Database Schema** | `SCHEMA_V1` (notes, folders, tags, FTS5 + triggers), `SCHEMA_V2` (`is_locked` on notes/folders), `SCHEMA_V3` (`note_revisions`, `folder_revisions`), `SCHEMA_V4` (`folders.is_trashed`) |
-| **At-Rest Data Security** | Standard SQLite + `0700`/`0600` permissions + Polkit (`pkexec`) gating in v0.1.0; `SQLCipher` + `oo7` GNOME Keyring wired behind optional `--features encryption` |
+| **At-Rest Data Security** | Standard SQLite + `0700`/`0600` permissions + `/usr/bin/pkexec` Polkit gating (active + trashed folders, tray backups, history) in v0.1.0; `SQLCipher` + `oo7` GNOME Keyring wired behind optional `--features encryption` (including keyed interval & daily backups) |
 | **Auto-Backup Policy** | Dirty-aware hot backups every 30 min (keep 12) + daily `VACUUM INTO` compacted snapshot (keep 7 daily, 4 weekly) in `$XDG_DATA_HOME/quicknotes/backups/` (user-overridable), with preview, delete, and WAL-safe restore |
 | **Quick Capture & Tray** | Pure-Rust `ksni` D-Bus tray icon (`StatusNotifierItem`) + `ashpd` `GlobalShortcuts` (`Super+Shift+N`), `Background` autostart, `Screenshot` portal + `--quick-add` / `--start-minimized` CLI flags |
 | **Packaging** | Native `.deb` via `cargo-deb` (primary) + GNOME 50 Flatpak manifest (`org.gnome.Platform//50`) |
@@ -84,5 +84,5 @@ data/                         # .desktop file, scalable SVG icon, AppStream .met
    - **Never** copy `notes.db` with `cp`/`rsync` for backups; always use `rusqlite::backup::Backup` or `VACUUM INTO` on the single-writer `DbActor`, followed by `PRAGMA integrity_check`, `PRAGMA foreign_key_check`, and `0600` atomic rename.
    - **Never** restore a backup over a live DB while `-wal` / `-shm` / `-journal` files exist; move all DB files together into `pre-restore-<timestamp>/` first and roll back if verification fails.
 6. **UI & Security Invariants:**
-   - **Never** auto-lock or expose locked notes/folders without Polkit verification; auto-lock open folders when navigating away.
+   - **Never** expose locked notes or notes in active/trashed locked folders without Polkit verification; auto-lock open folders when navigating away, and gate tray `BackupNow`, trashed folder restore, and Preferences `Browse Notes…` consistently.
    - **Never** auto-select a note when switching sidebar sections if no note is selected; display the empty state.
