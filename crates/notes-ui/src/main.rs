@@ -1,6 +1,7 @@
 mod appearance;
 mod backup_ui;
 mod dialogs;
+mod find_bar;
 mod formatting_bar;
 mod hub;
 mod rich_codec;

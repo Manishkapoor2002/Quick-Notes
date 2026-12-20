@@ -464,7 +464,8 @@ fn build_shortcuts_preferences_page(
     let entries: Rc<RefCell<Vec<adw::EntryRow>>> = Rc::new(RefCell::new(Vec::new()));
     let fields: Vec<(&'static str, fn(&mut ShortcutConfig) -> &mut String)> = vec![
         ("New Note", |c| &mut c.new_note),
-        ("Search Notes", |c| &mut c.search),
+        ("Search All Notes", |c| &mut c.search),
+        ("Find in Note", |c| &mut c.find_in_note),
         ("Bold", |c| &mut c.bold),
         ("Italic", |c| &mut c.italic),
         ("Underline", |c| &mut c.underline),
@@ -515,6 +516,7 @@ fn build_shortcuts_preferences_page(
             let default_vals = [
                 defaults.new_note,
                 defaults.search,
+                defaults.find_in_note,
                 defaults.bold,
                 defaults.italic,
                 defaults.underline,
