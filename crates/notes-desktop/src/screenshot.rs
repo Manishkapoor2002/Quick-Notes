@@ -3,9 +3,36 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use gtk4::gio::prelude::FileExt;
 use gtk4::glib;
 
 use crate::paths::media_dir;
+
+/// Ensures `media_dir()` exists with `0700` permissions and returns a fresh unique `.png` path
+/// with `0600` permissions ready for writing.
+pub fn new_media_png_path() -> std::io::Result<PathBuf> {
+    let dir = media_dir();
+    fs::create_dir_all(&dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    }
+    let dest = dir.join(format!("img-{}.png", glib::uuid_string_random()));
+    Ok(dest)
+}
+
+/// Sets `0600` permissions on a newly created media file on Unix.
+pub fn lock_media_file_perms(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if path.exists() {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    Ok(())
+}
 
 /// Ensures `media_dir()` exists with `0700` permissions and copies `src` into a unique
 /// private file with `0600` permissions.
@@ -36,11 +63,7 @@ pub fn import_image_to_media(src: &Path) -> std::io::Result<PathBuf> {
     );
     let dest = dir.join(unique);
     fs::copy(src, &dest)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&dest, fs::Permissions::from_mode(0o600))?;
-    }
+    lock_media_file_perms(&dest)?;
     Ok(dest)
 }
 
@@ -57,8 +80,9 @@ pub fn capture_screenshot_async(on_done: impl FnOnce(Result<PathBuf, String>) + 
                 .map_err(|e| e.to_string())?
                 .response()
                 .map_err(|e| e.to_string())?;
-            let uri_str = resp.uri().as_str();
-            let src_path = PathBuf::from(uri_str.strip_prefix("file://").unwrap_or(uri_str));
+            let src_path = gtk4::gio::File::for_uri(resp.uri().as_str())
+                .path()
+                .ok_or_else(|| format!("Invalid screenshot URI: {}", resp.uri().as_str()))?;
             import_image_to_media(&src_path).map_err(|e| e.to_string())
         });
         let _ = tx.send(res);

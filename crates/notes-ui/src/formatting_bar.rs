@@ -500,6 +500,35 @@ pub fn attach_editor_shortcuts(
                 return glib::Propagation::Stop;
             }
         }
+        if has_ctrl && !has_shift && matches!(key, gdk::Key::v | gdk::Key::V) {
+            if tv.is_editable() {
+                if let Some(display) = gdk::Display::default() {
+                    let clipboard = display.clipboard();
+                    let formats = clipboard.formats();
+                    let has_image = formats.contains_type(gdk::Texture::static_type())
+                        || formats.contain_mime_type("image/png")
+                        || formats.contain_mime_type("image/jpeg")
+                        || formats.contain_mime_type("image/webp");
+                    if has_image {
+                        let tv_c = tv.clone();
+                        let cb_c = on_checklist_toggled.clone();
+                        clipboard.read_texture_async(None::<&gtk4::gio::Cancellable>, move |res| {
+                            if let Ok(Some(texture)) = res {
+                                if let Ok(dest) = notes_desktop::screenshot::new_media_png_path() {
+                                    if texture.save_to_png(&dest).is_ok() {
+                                        let _ = notes_desktop::screenshot::lock_media_file_perms(&dest);
+                                        insert_image_at_cursor(&tv_c, &dest);
+                                        cb_c();
+                                        tv_c.grab_focus();
+                                    }
+                                }
+                            }
+                        });
+                        return glib::Propagation::Stop;
+                    }
+                }
+            }
+        }
         if has_ctrl && !has_shift && matches!(key, gdk::Key::z | gdk::Key::Z) {
             if tv.is_editable() {
                 let prev = undo_stack.borrow_mut().undo();
