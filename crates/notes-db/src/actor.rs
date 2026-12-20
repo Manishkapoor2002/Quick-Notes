@@ -8,7 +8,7 @@ use rusqlite::Connection;
 
 use crate::backup::{
     BackupEntry, list_backups, prune_gfs, replace_database_files_wal_safe, run_daily_snapshot,
-    run_interval_backup, verify_restore_candidate,
+    run_interval_backup, rollback_database_files_from_safety_dir, verify_restore_candidate,
 };
 use crate::error::DbError;
 use crate::migrations::open_configured_connection;
@@ -587,14 +587,36 @@ fn perform_wal_safe_restore(
     if let Some(tmp) = temp_cleanup {
         let _ = fs::remove_file(tmp);
     }
-    let safety_dir = safety_dir?;
+    let safety_dir = match safety_dir {
+        Ok(dir) => dir,
+        Err(err) => {
+            if let Ok(reopened) = open_configured_connection(db_path) {
+                *conn_slot = Some(reopened);
+            }
+            return Err(err);
+        }
+    };
 
-    // Step 5: Reopen DB connection, run migrations + FTS5 integrity-check.
-    let reopened = open_configured_connection(db_path)?;
-    reopened.execute("INSERT INTO notes_fts(notes_fts) VALUES('integrity-check')", [])?;
-    *conn_slot = Some(reopened);
+    // Step 5: Reopen DB connection, run migrations + FTS5 integrity-check; rollback on failure.
+    let reopen_res: Result<Connection, DbError> = (|| {
+        let reopened = open_configured_connection(db_path)?;
+        reopened.execute("INSERT INTO notes_fts(notes_fts) VALUES('integrity-check')", [])?;
+        Ok(reopened)
+    })();
 
-    Ok(safety_dir)
+    match reopen_res {
+        Ok(reopened) => {
+            *conn_slot = Some(reopened);
+            Ok(safety_dir)
+        }
+        Err(err) => {
+            let _ = rollback_database_files_from_safety_dir(db_path, &safety_dir);
+            if let Ok(restored_orig) = open_configured_connection(db_path) {
+                *conn_slot = Some(restored_orig);
+            }
+            Err(err)
+        }
+    }
 }
 
 impl DbHandle {

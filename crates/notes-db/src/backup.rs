@@ -254,38 +254,85 @@ pub fn list_backups(backup_root: &Path) -> Result<Vec<BackupEntry>, DbError> {
     Ok(all)
 }
 
+const MAX_RESTORE_BYTES: u64 = 512 * 1024 * 1024; // 512 MiB
+
 /// Prepares a plain SQLite file from `backup_path` (decompressing `.db.gz` if needed)
-/// and verifies it read-only before touching the live database.
+/// into `scratch_dir` with a bounded size limit and verifies it read-only before touching
+/// the live database.
 pub fn verify_restore_candidate(
     backup_path: &Path,
     scratch_dir: &Path,
 ) -> Result<(PathBuf, Option<PathBuf>), DbError> {
+    use std::io::Read;
+
     ensure_private_dir(scratch_dir)?;
     let is_gz = backup_path
         .file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.ends_with(".gz"));
 
-    if is_gz {
-        let temp_db = scratch_dir.join(format!(
-            "restore-candidate-{}.db",
-            Utc::now().timestamp_nanos_opt().unwrap_or(0)
-        ));
-        let src = File::open(backup_path)?;
-        let mut decoder = GzDecoder::new(src);
-        let mut dst = File::create(&temp_db)?;
-        io::copy(&mut decoder, &mut dst)?;
-        set_private_file_perms(&temp_db)?;
+    let temp_db = scratch_dir.join(format!(
+        "restore-candidate-{}.db",
+        Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    ));
 
-        if let Err(err) = verify_backup_file(&temp_db, None) {
-            let _ = fs::remove_file(&temp_db);
-            return Err(err);
+    let copy_res: Result<(), DbError> = (|| {
+        let src = File::open(backup_path)?;
+        let mut dst = File::create(&temp_db)?;
+        let copied = if is_gz {
+            let mut decoder = GzDecoder::new(src).take(MAX_RESTORE_BYTES + 1);
+            io::copy(&mut decoder, &mut dst)?
+        } else {
+            let mut reader = src.take(MAX_RESTORE_BYTES + 1);
+            io::copy(&mut reader, &mut dst)?
+        };
+        if copied > MAX_RESTORE_BYTES {
+            return Err(DbError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "backup exceeds maximum allowed size",
+            )));
         }
-        Ok((temp_db.clone(), Some(temp_db)))
-    } else {
-        verify_backup_file(backup_path, None)?;
-        Ok((backup_path.to_path_buf(), None))
+        set_private_file_perms(&temp_db)?;
+        verify_backup_file(&temp_db, None)?;
+        Ok(())
+    })();
+
+    if let Err(err) = copy_res {
+        let _ = fs::remove_file(&temp_db);
+        return Err(err);
     }
+
+    Ok((temp_db.clone(), Some(temp_db)))
+}
+
+/// Rolls back `db_path` (and sidecars) from `safety_dir` if a restore fails after moving live files.
+pub fn rollback_database_files_from_safety_dir(
+    db_path: &Path,
+    safety_dir: &Path,
+) -> Result<(), DbError> {
+    let data_dir = db_path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "db_path has no parent"))?;
+    let db_name = db_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("notes.db");
+
+    for suffix in ["", "-wal", "-shm", "-journal", ".restore.partial"] {
+        let live = data_dir.join(format!("{db_name}{suffix}"));
+        if live.exists() {
+            let _ = fs::remove_file(&live);
+        }
+    }
+
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let archived = safety_dir.join(format!("{db_name}{suffix}"));
+        if archived.exists() {
+            let live = data_dir.join(format!("{db_name}{suffix}"));
+            fs::rename(&archived, &live)?;
+        }
+    }
+    Ok(())
 }
 
 /// Executes Steps 3 & 4 of the WAL-Safe Restore Protocol (after the DB connection is closed):

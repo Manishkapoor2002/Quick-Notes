@@ -1080,28 +1080,59 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
             let state = state.clone();
             let wc = wc.clone();
             dialog.open(Some(&win), None::<&gtk4::gio::Cancellable>, move |res| {
+                const MAX_IMPORT_BYTES: usize = 10 * 1024 * 1024; // 10 MiB
                 if let Ok(file) = res {
                     if let Some(path) = file.path() {
-                        if let Ok(raw) = std::fs::read_to_string(&path) {
-                            let (parsed_title, doc) = markdown_to_rich_doc(&raw);
-                            let title = if parsed_title.is_empty() {
-                                path.file_stem()
-                                    .and_then(|s| s.to_str())
-                                    .unwrap_or("Imported Note")
-                                    .to_string()
-                            } else {
-                                parsed_title
-                            };
-                            let db = state.borrow().db.clone();
-                            if let Ok(note) = db.create_note(NewNote {
-                                title,
-                                doc,
-                                ..Default::default()
-                            }) {
-                                refresh_notes_list(&state, &wc);
-                                load_note_into_editor(&state, &wc, note.id);
+                        let db = state.borrow().db.clone();
+                        let (tx, rx) = std::sync::mpsc::sync_channel::<Option<i64>>(1);
+                        std::thread::spawn(move || {
+                            use std::io::Read;
+                            let imported_id = (|| -> Option<i64> {
+                                let file = std::fs::File::open(&path).ok()?;
+                                let mut buf = Vec::new();
+                                file.take((MAX_IMPORT_BYTES + 1) as u64)
+                                    .read_to_end(&mut buf)
+                                    .ok()?;
+                                if buf.len() > MAX_IMPORT_BYTES {
+                                    return None;
+                                }
+                                let raw = String::from_utf8(buf).ok()?;
+                                let (parsed_title, doc) = markdown_to_rich_doc(&raw);
+                                let title = if parsed_title.is_empty() {
+                                    path.file_stem()
+                                        .and_then(|s| s.to_str())
+                                        .unwrap_or("Imported Note")
+                                        .to_string()
+                                } else {
+                                    parsed_title
+                                };
+                                db.create_note(NewNote {
+                                    title,
+                                    doc,
+                                    ..Default::default()
+                                })
+                                .ok()
+                                .map(|n| n.id)
+                            })();
+                            let _ = tx.send(imported_id);
+                        });
+                        let s_ui = state.clone();
+                        let w_ui = wc.clone();
+                        glib::timeout_add_local(Duration::from_millis(20), move || {
+                            match rx.try_recv() {
+                                Ok(Some(note_id)) => {
+                                    refresh_notes_list(&s_ui, &w_ui);
+                                    load_note_into_editor(&s_ui, &w_ui, note_id);
+                                    glib::ControlFlow::Break
+                                }
+                                Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                    glib::ControlFlow::Break
+                                }
+                                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                                    glib::ControlFlow::Continue
+                                }
                             }
-                        }
+                        });
                     }
                 }
             });
