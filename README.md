@@ -1,14 +1,23 @@
-# Quick Notes (`quicknotes`) — v0.1.0
+# Quick Notes (`quicknotes`) — v0.2.0
 
 A fast, offline-first, strictly **zero-AI** sticky and rich-text notes application for **Ubuntu 26.04 LTS (GNOME 50 Wayland)** (with compatibility for Ubuntu 24.04 LTS / GNOME 46), written in Rust with GTK4, Libadwaita, and embedded SQLite (WAL + FTS5).
 
-- **Version:** `0.1.0`
+- **Version:** `0.2.0`
 - **Application ID:** `io.github.quicknotes.QuickNotes`
 - **License:** `GPL-3.0-or-later`
 
 ---
 
-## Key Features (v0.1.0)
+## What's New in v0.2.0
+
+- **`Rich | MD | Split` Mode Switcher (`Ctrl+Shift+M`):** Unified `.linked` mode pill with monospace syntax-highlighted Raw Markdown (`MD`), side-by-side live rendered `Split` view, GFM table & `[label](url)` link roundtrip, and live Word / Char / Reading-Time status bar.
+- **Upgraded Undo/Redo & Trash Toast:** Fixed redo stack preservation across autosave, added toolbar Undo/Redo buttons with cursor restoration across Rich, MD, and Split modes, and added a `"Moved to Trash [Undo]"` toast.
+- **UI & Sidebar Fixes:** Switched to `AdwOverlaySplitView` so uncollapsing the left sidebar keeps notes & editor visible, preserved folder selection on Polkit unlock, and center-aligned checklist checkboxes.
+- **Security Hardening:** Enforced Polkit gates across trashed locked folders, `Browse Notes…` history, and tray `Backup Now`; wired keyed SQLCipher interval/daily backups; and hardened `/usr/bin/pkexec` + UID lookup.
+
+---
+
+## Key Features
 
 - **Unified 3-Pane Workspace & Sticky Windows:** Libadwaita Main Hub (`AdwOverlaySplitView` with `F9` / sidebar toggle) featuring folders, tags, smart views (*All Notes*, *Pinned*, *Checklists*, *Trash*), plus detachable floating Sticky Notes (`AdwWindow`) synced in real time.
 - **Rich-Text Editor & `Rich | MD | Split` Modes:** Lossless `RichDoc` AST supporting bold, italic, underline, strikethrough, headings, multi-color text & highlights, clickable hyperlinks (`Ctrl+K`), center-aligned multi-line checklists & lists, interactive Word/Excel-style tables (merge/split cells, row/column resize, TSV copy/paste), embedded images, `Ctrl+V` image paste, and XDG Screenshot capture. Switch cleanly between **`Rich`**, syntax-highlighted **`MD`**, and live side-by-side **`Split`** (`Ctrl+Shift+M`) with GFM table/link roundtrip and a live **Word / Char / Reading-Time** status bar.
