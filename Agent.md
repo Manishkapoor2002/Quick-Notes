@@ -1,6 +1,6 @@
 # Agent.md — Quick Notes (`quicknotes`) Engineering Guide
 
-> **Release Target:** `v0.1.0` (`io.github.quicknotes.QuickNotes`, `GPL-3.0-or-later`)
+> **Release Target:** `v0.2.0` (`io.github.quicknotes.QuickNotes`, `GPL-3.0-or-later`)
 
 ---
 
@@ -10,7 +10,7 @@
 
 It combines:
 - **Windows Sticky Notes ergonomics:** Per-note pastel/custom colors, detachable compact floating sticky windows, and instant global quick-capture (`Super+Shift+N` / `ksni` system tray).
-- **Structured organization & rich editing:** Folders, Smart Views (*All Notes*, *Pinned*, *Checklists*, *Trash*), Tags, true WYSIWYG rich-text formatting, Markdown Raw/Preview modes, interactive inline checklists, Word/Excel-style tables, images & XDG Screenshot capture, instant full-text search (SQLite FTS5 + BM25), Find & Replace, PDF/Markdown/ZIP export, and granular typographic controls.
+- **Structured organization & rich editing:** Folders, Smart Views (*All Notes*, *Pinned*, *Checklists*, *Trash*), Tags, true WYSIWYG rich-text formatting, **`Rich | MD | Split`** modes (`Ctrl+Shift+M`), center-aligned interactive checklists, Word/Excel-style tables, images & XDG Screenshot capture, instant full-text search (SQLite FTS5 + BM25), Find & Replace, PDF/Markdown/ZIP export, and granular typographic controls.
 
 ### Four Non-Negotiable Engineering Boundaries
 1. **Strict Zero-AI Policy:** Zero AI, LLM, cloud-inference, vector-embedding, or local-model features. Zero AI/ML crates and **zero HTTP/network client crates** (e.g., `reqwest`) may ever be linked (`deny.toml`). Only local Unix sockets (Wayland, session D-Bus) are permitted.
@@ -26,9 +26,9 @@ It combines:
 |---|---|
 | **Windowing Model** | Hybrid: Unified Libadwaita Main Hub (`AdwOverlaySplitView` + `AdwToastOverlay`) + **"Pop Out as Sticky"** detached `AdwWindow`s synced in real time via `SyncBus` |
 | **Target OS & Desktop** | **Ubuntu 26.04 LTS (GNOME 50, Wayland-only)** primary, with graceful fallback on Ubuntu 24.04 LTS (GNOME 46) |
-| **Editor Paradigm** | True WYSIWYG rich text (`GtkTextView` + `GtkTextTag` + `GtkTextChildAnchor`) backed by a versioned **JSON block-and-span AST (`RichDoc`)**, **`Rich \| MD \| Split`** mode switcher (`Ctrl+Shift+M`) with live Markdown syntax highlighting & GFM table/link roundtrip, `DocUndoStack` with cursor tracking, interactive `GtkGrid` tables, and `cairo-rs` PDF export |
+| **Editor Paradigm** | True WYSIWYG rich text (`GtkTextView` + `GtkTextTag` + `GtkTextChildAnchor`) backed by a versioned **JSON block-and-span AST (`RichDoc`)**, **`Rich \| MD \| Split`** mode switcher (`Ctrl+Shift+M`) with live Markdown syntax highlighting & GFM table/link roundtrip, editor-wide deferred `DocUndoStack` (`title`, `doc`, `style`, `cursor_offset`), interactive `GtkGrid` tables, and `cairo-rs` PDF export |
 | **Database Schema** | `SCHEMA_V1` (notes, folders, tags, FTS5 + triggers), `SCHEMA_V2` (`is_locked` on notes/folders), `SCHEMA_V3` (`note_revisions`, `folder_revisions`), `SCHEMA_V4` (`folders.is_trashed`) |
-| **At-Rest Data Security** | Standard SQLite + `0700`/`0600` permissions + `/usr/bin/pkexec` Polkit gating (active + trashed folders, tray backups, history) in v0.1.0; `SQLCipher` + `oo7` GNOME Keyring wired behind optional `--features encryption` (including keyed interval & daily backups) |
+| **At-Rest Data Security** | Standard SQLite + `0700`/`0600` permissions + `/usr/bin/pkexec` Polkit gating (active + trashed folders, tray backups, history) in v0.2.0; `SQLCipher` + `oo7` GNOME Keyring wired behind optional `--features encryption` (including keyed interval & daily backups) |
 | **Auto-Backup Policy** | Dirty-aware hot backups every 30 min (keep 12) + daily `VACUUM INTO` compacted snapshot (keep 7 daily, 4 weekly) in `$XDG_DATA_HOME/quicknotes/backups/` (user-overridable), with preview, delete, and WAL-safe restore |
 | **Quick Capture & Tray** | Pure-Rust `ksni` D-Bus tray icon (`StatusNotifierItem`) + `ashpd` `GlobalShortcuts` (`Super+Shift+N`), `Background` autostart, `Screenshot` portal + `--quick-add` / `--start-minimized` CLI flags |
 | **Packaging** | Native `.deb` via `cargo-deb` (primary) + GNOME 50 Flatpak manifest (`org.gnome.Platform//50`) |
