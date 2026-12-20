@@ -31,7 +31,7 @@ gtk4 = { version = "0.11", package = "gtk4", features = ["v4_18"] }
 libadwaita = { version = "0.9", package = "libadwaita", features = ["v1_7"] }
 relm4 = { version = "0.11", features = ["libadwaita", "macros"] }
 ksni = { version = "0.3.7", default-features = false, features = ["async-io"] }
-ashpd = { version = "0.14", default-features = false, features = ["async-io", "gtk4", "global_shortcuts", "background"] }
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "gtk4", "global_shortcuts", "background", "screenshot"] }
 futures-util = "0.3"
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
 oo7 = { version = "0.7", default-features = false, features = ["native_crypto", "async-std"] }

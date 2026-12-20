@@ -4,6 +4,7 @@ mod dialogs;
 mod find_bar;
 mod formatting_bar;
 mod hub;
+mod pdf_export;
 mod rich_codec;
 mod sticky;
 mod sync_bus;

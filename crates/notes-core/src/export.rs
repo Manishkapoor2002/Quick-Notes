@@ -53,11 +53,58 @@ pub fn rich_doc_to_markdown(title: &str, doc: &RichDoc) -> String {
             }
             BlockType::Code => {
                 out.push_str("```\n");
-                out.push_str(&block.text);
+                if block.block_type == BlockType::Table {
+            if let Some(table) = &block.table {
+                for (r_idx, row) in table.rows.iter().enumerate() {
+                    if r_idx > 0 {
+                        out.push('\n');
+                    }
+                    let line: Vec<&str> = row
+                        .iter()
+                        .filter(|c| !c.merged_hidden)
+                        .map(|c| c.text.as_str())
+                        .collect();
+                    out.push_str(&line.join("\t"));
+                }
+            }
+            continue;
+        }
+        out.push_str(&block.text);
                 out.push_str("\n```");
             }
             BlockType::Paragraph => {
                 out.push_str(&render_inline_markdown(&block.text, &block.spans));
+            }
+            BlockType::Image => {
+                if let Some(path) = &block.media_path {
+                    out.push_str(&format!("![image]({path})"));
+                }
+            }
+            BlockType::Table => {
+                if let Some(table) = &block.table {
+                    for (r_idx, row) in table.rows.iter().enumerate() {
+                        if r_idx > 0 {
+                            out.push('\n');
+                        }
+                        out.push('|');
+                        for cell in row {
+                            if !cell.merged_hidden {
+                                out.push(' ');
+                                out.push_str(&cell.text.replace('|', "\\|").replace('\n', " "));
+                                out.push_str(" |");
+                            }
+                        }
+                        if r_idx == 0 {
+                            out.push('\n');
+                            out.push('|');
+                            for cell in row {
+                                if !cell.merged_hidden {
+                                    out.push_str(" --- |");
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -126,6 +173,22 @@ pub fn rich_doc_to_plain_text(title: &str, doc: &RichDoc) -> String {
             };
             out.push_str(mark);
         }
+        if block.block_type == BlockType::Table {
+            if let Some(table) = &block.table {
+                for (r_idx, row) in table.rows.iter().enumerate() {
+                    if r_idx > 0 {
+                        out.push('\n');
+                    }
+                    let line: Vec<&str> = row
+                        .iter()
+                        .filter(|c| !c.merged_hidden)
+                        .map(|c| c.text.as_str())
+                        .collect();
+                    out.push_str(&line.join("\t"));
+                }
+            }
+            continue;
+        }
         out.push_str(&block.text);
     }
     out.push('\n');
@@ -167,6 +230,7 @@ pub fn markdown_to_rich_doc(raw: &str) -> (String, RichDoc) {
                     indent: 0,
                     text: code_lines.join("\n"),
                     spans: Vec::new(),
+                    ..Default::default()
                 });
                 code_lines.clear();
                 in_code_block = false;
@@ -193,6 +257,7 @@ pub fn markdown_to_rich_doc(raw: &str) -> (String, RichDoc) {
                 indent,
                 text,
                 spans,
+                ..Default::default()
             });
         } else if let Some(rest) = trimmed.strip_prefix("## ") {
             let (text, spans) = parse_inline_markdown(rest);
@@ -203,6 +268,7 @@ pub fn markdown_to_rich_doc(raw: &str) -> (String, RichDoc) {
                 indent,
                 text,
                 spans,
+                ..Default::default()
             });
         } else if let Some(rest) = trimmed.strip_prefix("# ") {
             if title.is_empty() && blocks.is_empty() {
@@ -217,6 +283,7 @@ pub fn markdown_to_rich_doc(raw: &str) -> (String, RichDoc) {
                 indent,
                 text,
                 spans,
+                ..Default::default()
             });
         } else if let Some(rest) = trimmed
             .strip_prefix("- [x] ")
@@ -230,6 +297,7 @@ pub fn markdown_to_rich_doc(raw: &str) -> (String, RichDoc) {
                 indent,
                 text,
                 spans,
+                ..Default::default()
             });
         } else if let Some(rest) = trimmed.strip_prefix("- [ ] ") {
             let (text, spans) = parse_inline_markdown(rest);
@@ -240,6 +308,7 @@ pub fn markdown_to_rich_doc(raw: &str) -> (String, RichDoc) {
                 indent,
                 text,
                 spans,
+                ..Default::default()
             });
         } else if let Some(rest) = trimmed
             .strip_prefix("- ")
@@ -253,6 +322,7 @@ pub fn markdown_to_rich_doc(raw: &str) -> (String, RichDoc) {
                 indent,
                 text,
                 spans,
+                ..Default::default()
             });
         } else if let Some(dot) = trimmed.find(". ") {
             if dot > 0 && trimmed[..dot].chars().all(|c| c.is_ascii_digit()) {
@@ -264,6 +334,7 @@ pub fn markdown_to_rich_doc(raw: &str) -> (String, RichDoc) {
                     indent,
                     text,
                     spans,
+                    ..Default::default()
                 });
             } else {
                 let (text, spans) = parse_inline_markdown(trimmed);
@@ -274,6 +345,7 @@ pub fn markdown_to_rich_doc(raw: &str) -> (String, RichDoc) {
                     indent,
                     text,
                     spans,
+                    ..Default::default()
                 });
             }
         } else {
@@ -285,6 +357,7 @@ pub fn markdown_to_rich_doc(raw: &str) -> (String, RichDoc) {
                 indent,
                 text,
                 spans,
+                ..Default::default()
             });
         }
     }

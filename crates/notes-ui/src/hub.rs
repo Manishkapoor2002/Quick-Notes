@@ -26,6 +26,7 @@ use crate::find_bar::{FindBar, build_find_bar};
 use crate::formatting_bar::{
     attach_editor_shortcuts, build_formatting_bar, load_shortcut_config, matches_shortcut,
 };
+use crate::pdf_export::export_note_to_pdf;
 use crate::rich_codec::{
     attach_link_click_handler, create_tag_table, extract_rich_doc, load_rich_doc,
 };
@@ -83,6 +84,7 @@ struct HubWidgets {
     export_pop: gtk4::Popover,
     export_md_btn: gtk4::Button,
     export_txt_btn: gtk4::Button,
+    export_pdf_btn: gtk4::Button,
     export_zip_btn: gtk4::Button,
     import_btn: gtk4::Button,
     search_entry: gtk4::SearchEntry,
@@ -243,6 +245,11 @@ pub fn build_main_hub(
         .tooltip_text("Export current note as a plain text (.txt) file")
         .css_classes(["flat"])
         .build();
+    let export_pdf_btn = gtk4::Button::builder()
+        .label("Export Note (.pdf)")
+        .tooltip_text("Download current note as a PDF (.pdf) file")
+        .css_classes(["flat"])
+        .build();
     let export_zip_btn = gtk4::Button::builder()
         .label("Export All Notes (.zip)")
         .tooltip_text("Export all unlocked notes as a ZIP archive")
@@ -253,7 +260,13 @@ pub fn build_main_hub(
         .tooltip_text("Import a Markdown or text file as a new note")
         .css_classes(["flat"])
         .build();
-    for b in [&export_md_btn, &export_txt_btn, &export_zip_btn, &import_btn] {
+    for b in [
+        &export_md_btn,
+        &export_txt_btn,
+        &export_pdf_btn,
+        &export_zip_btn,
+        &import_btn,
+    ] {
         export_pop_box.append(b);
     }
     let export_menu_btn = gtk4::MenuButton::builder()
@@ -528,6 +541,7 @@ pub fn build_main_hub(
         export_pop,
         export_md_btn,
         export_txt_btn,
+        export_pdf_btn,
         export_zip_btn,
         import_btn,
         search_entry,
@@ -1185,6 +1199,36 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         let state = state.clone();
         let win = w.window.clone();
         let pop = w.export_pop.clone();
+        w.export_pdf_btn.connect_clicked(move |_| {
+            pop.popdown();
+            if is_selected_note_locked(&state) {
+                return;
+            }
+            let Some(note_id) = state.borrow().selected_note_id else { return };
+            let Ok(Some(note)) = state.borrow().db.get_note(note_id) else { return };
+            let doc = RichDoc::from_json(&note.body_json)
+                .unwrap_or_else(|_| RichDoc::from_plain_text(&note.plain_text));
+            let title = note.title.clone();
+            let dialog = gtk4::FileDialog::builder()
+                .title("Download Note as PDF")
+                .initial_name(format!(
+                    "{}.pdf",
+                    if note.title.is_empty() { "note" } else { &note.title }
+                ))
+                .build();
+            dialog.save(Some(&win), None::<&gtk4::gio::Cancellable>, move |res| {
+                if let Ok(file) = res {
+                    if let Some(path) = file.path() {
+                        let _ = export_note_to_pdf(&title, &doc, &path);
+                    }
+                }
+            });
+        });
+    }
+    {
+        let state = state.clone();
+        let win = w.window.clone();
+        let pop = w.export_pop.clone();
         w.export_txt_btn.connect_clicked(move |_| {
             pop.popdown();
             if is_selected_note_locked(&state) {
@@ -1207,6 +1251,36 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                 if let Ok(file) = res {
                     if let Some(path) = file.path() {
                         let _ = std::fs::write(path, content.as_bytes());
+                    }
+                }
+            });
+        });
+    }
+    {
+        let state = state.clone();
+        let win = w.window.clone();
+        let pop = w.export_pop.clone();
+        w.export_pdf_btn.connect_clicked(move |_| {
+            pop.popdown();
+            if is_selected_note_locked(&state) {
+                return;
+            }
+            let Some(note_id) = state.borrow().selected_note_id else { return };
+            let Ok(Some(note)) = state.borrow().db.get_note(note_id) else { return };
+            let doc = RichDoc::from_json(&note.body_json)
+                .unwrap_or_else(|_| RichDoc::from_plain_text(&note.plain_text));
+            let title = note.title.clone();
+            let dialog = gtk4::FileDialog::builder()
+                .title("Download Note as PDF")
+                .initial_name(format!(
+                    "{}.pdf",
+                    if note.title.is_empty() { "note" } else { &note.title }
+                ))
+                .build();
+            dialog.save(Some(&win), None::<&gtk4::gio::Cancellable>, move |res| {
+                if let Ok(file) = res {
+                    if let Some(path) = file.path() {
+                        let _ = export_note_to_pdf(&title, &doc, &path);
                     }
                 }
             });

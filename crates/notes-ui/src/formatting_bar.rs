@@ -11,8 +11,8 @@ use crate::dialogs::show_insert_link_dialog;
 use crate::rich_codec::{
     TAG_BOLD, TAG_CODE, TAG_ITALIC, TAG_STRIKETHROUGH, TAG_UNDERLINE, adjust_indent,
     clear_selection_fg_color, clear_selection_formatting, get_or_create_color_tag,
-    handle_editor_enter, insert_checklist_at_cursor, insert_or_apply_hyperlink,
-    set_current_line_heading, toggle_inline_tag, toggle_list_prefix,
+    handle_editor_enter, insert_checklist_at_cursor, insert_image_at_cursor,
+    insert_or_apply_hyperlink, set_current_line_heading, toggle_inline_tag, toggle_list_prefix,
 };
 
 /// Builds the compact rich-text formatting toolbar for a `GtkTextView`.
@@ -267,6 +267,60 @@ pub fn build_formatting_bar(
         });
     }
     bar.append(&wrap_btn);
+
+    // Insert Image from file
+    let img_btn = gtk4::Button::builder()
+        .icon_name("insert-image-symbolic")
+        .tooltip_text("Insert Image from File")
+        .css_classes(["flat"])
+        .build();
+    {
+        let tv = text_view.clone();
+        img_btn.connect_clicked(move |_| {
+            let filter = gtk4::FileFilter::new();
+            filter.set_name(Some("Images (PNG, JPEG, WebP, GIF, SVG)"));
+            filter.add_mime_type("image/*");
+            let filters = gtk4::gio::ListStore::new::<gtk4::FileFilter>();
+            filters.append(&filter);
+            let dialog = gtk4::FileDialog::builder()
+                .title("Insert Image")
+                .filters(&filters)
+                .build();
+            let parent = tv.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
+            let tv_c = tv.clone();
+            dialog.open(parent.as_ref(), None::<&gtk4::gio::Cancellable>, move |res| {
+                if let Ok(file) = res {
+                    if let Some(src_path) = file.path() {
+                        if let Ok(saved) = notes_desktop::screenshot::import_image_to_media(&src_path) {
+                            insert_image_at_cursor(&tv_c, &saved);
+                            tv_c.grab_focus();
+                        }
+                    }
+                }
+            });
+        });
+    }
+    bar.append(&img_btn);
+
+    // Capture & Insert Screenshot
+    let shot_btn = gtk4::Button::builder()
+        .icon_name("camera-photo-symbolic")
+        .tooltip_text("Capture & Insert Screenshot")
+        .css_classes(["flat"])
+        .build();
+    {
+        let tv = text_view.clone();
+        shot_btn.connect_clicked(move |_| {
+            let tv_c = tv.clone();
+            notes_desktop::screenshot::capture_screenshot_async(move |res| {
+                if let Ok(saved) = res {
+                    insert_image_at_cursor(&tv_c, &saved);
+                    tv_c.grab_focus();
+                }
+            });
+        });
+    }
+    bar.append(&shot_btn);
 
     // Clear formatting
     let clear_btn = gtk4::Button::builder()

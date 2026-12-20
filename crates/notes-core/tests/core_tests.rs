@@ -54,6 +54,7 @@ fn rich_doc_roundtrip_and_validation() {
                     bg: Some("#FEF08A".to_string()),
                     link: None,
                 }],
+                ..Default::default()
             },
             Block::checklist("Buy groceries 🛒", false),
         ],
@@ -109,6 +110,7 @@ fn markdown_and_zip_export_import_roundtrip() {
                 indent: 0,
                 text: "Section 🚀".into(),
                 spans: vec![],
+                ..Default::default()
             },
             Block {
                 block_type: BlockType::Paragraph,
@@ -124,6 +126,7 @@ fn markdown_and_zip_export_import_roundtrip() {
                     bg: None,
                     link: None,
                 }],
+                ..Default::default()
             },
             Block::checklist("Buy milk", true),
             Block::checklist("Write tests", false),

@@ -218,6 +218,7 @@ fn wal_dirty_restore_recovers_exact_state_and_fts() {
                         bg: None,
                         link: None,
                     }],
+                    ..Default::default()
                 }],
             },
             ..Default::default()
