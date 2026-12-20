@@ -9,6 +9,8 @@ use notes_core::{BackupPolicy, NoteFilter};
 use notes_db::{BackupTier, DbHandle};
 use notes_desktop::auth::verify_system_password_async;
 
+use crate::history_ui::show_folder_history_dialog;
+
 fn db_has_locked_items(db: &DbHandle) -> bool {
     if db
         .list_folders()
@@ -305,5 +307,33 @@ pub fn build_backups_preferences_page(
     }
 
     page.add(&history_group);
+
+    // --- Git-like Folder Version History Group ---
+    let versions_group = adw::PreferencesGroup::builder()
+        .title("Folder & Note Version History")
+        .description("Automatic snapshots on edits, manual snapshots, diff compare, and non-destructive restore")
+        .build();
+    let folder_hist_row = adw::ActionRow::builder()
+        .title("Folder Version History")
+        .subtitle("Create manual folder snapshots or restore previous folder versions")
+        .build();
+    let open_folder_hist_btn = gtk4::Button::builder()
+        .label("Manage…")
+        .tooltip_text("View and restore folder version history")
+        .valign(gtk4::Align::Center)
+        .build();
+    {
+        let win_fh = parent_win.clone();
+        let db_fh = db.clone();
+        let on_res_fh = on_restored.clone();
+        open_folder_hist_btn.connect_clicked(move |_| {
+            let locked = db_has_locked_items(&db_fh);
+            show_folder_history_dialog(&win_fh, db_fh.clone(), locked, on_res_fh.clone());
+        });
+    }
+    folder_hist_row.add_suffix(&open_folder_hist_btn);
+    versions_group.add(&folder_hist_row);
+    page.add(&versions_group);
+
     page
 }

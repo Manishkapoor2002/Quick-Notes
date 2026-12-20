@@ -3,6 +3,7 @@ mod backup_ui;
 mod dialogs;
 mod find_bar;
 mod formatting_bar;
+mod history_ui;
 mod hub;
 mod pdf_export;
 mod rich_codec;

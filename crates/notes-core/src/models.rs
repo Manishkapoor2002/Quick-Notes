@@ -188,3 +188,28 @@ impl Default for ShortcutConfig {
         }
     }
 }
+
+/// Immutable snapshot of a note at a point in time (Git-like version history).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteRevision {
+    pub id: i64,
+    pub note_id: i64,
+    pub title: String,
+    pub body_json: String,
+    pub plain_text: String,
+    pub change_summary: String,
+    pub is_manual: bool,
+    pub created_at: i64,
+}
+
+/// Immutable snapshot of a folder and its note membership at a point in time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderRevision {
+    pub id: i64,
+    pub folder_id: i64,
+    pub name: String,
+    pub snapshot_json: String,
+    pub change_summary: String,
+    pub is_manual: bool,
+    pub created_at: i64,
+}
