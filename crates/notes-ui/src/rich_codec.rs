@@ -129,6 +129,108 @@ pub fn get_or_create_color_tag(
     Some(tag)
 }
 
+/// Validates (`http://`, `https://`, `mailto:`) and looks up or creates a `link:<url>` `GtkTextTag`.
+pub fn get_or_create_link_tag(table: &gtk4::TextTagTable, url: &str) -> Option<gtk4::TextTag> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://")
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("mailto:"))
+    {
+        return None;
+    }
+    let name = format!("link:{trimmed}");
+    if let Some(existing) = table.lookup(&name) {
+        return Some(existing);
+    }
+    let rgba = gdk::RGBA::parse("#2563EB").ok()?;
+    let tag = gtk4::TextTag::builder()
+        .name(&name)
+        .foreground_rgba(&rgba)
+        .underline(pango::Underline::Single)
+        .build();
+    table.add(&tag);
+    Some(tag)
+}
+
+/// Applies a hyperlink to the current selection or inserts `[label]` with the link tag.
+pub fn insert_or_apply_hyperlink(buf: &gtk4::TextBuffer, label: &str, url: &str) -> bool {
+    let Some(tag) = get_or_create_link_tag(&buf.tag_table(), url) else {
+        return false;
+    };
+    buf.begin_user_action();
+    if let Some((start, end)) = buf.selection_bounds() {
+        buf.apply_tag(&tag, &start, &end);
+    } else {
+        let display = if label.trim().is_empty() {
+            url.trim()
+        } else {
+            label.trim()
+        };
+        let mark = buf.get_insert();
+        let mut iter = buf.iter_at_mark(&mark);
+        let start_offset = iter.offset();
+        buf.insert(&mut iter, display);
+        let s = buf.iter_at_offset(start_offset);
+        let e = buf.iter_at_offset(start_offset + display.chars().count() as i32);
+        buf.apply_tag(&tag, &s, &e);
+    }
+    buf.end_user_action();
+    true
+}
+
+/// Removes all `fg:<hex>` foreground color tags from the current selection.
+pub fn clear_selection_fg_color(buf: &gtk4::TextBuffer) {
+    let Some((start, end)) = buf.selection_bounds() else {
+        return;
+    };
+    let mut to_remove = Vec::new();
+    let mut iter = start;
+    while iter < end {
+        for tag in iter.tags() {
+            if tag.name().is_some_and(|n| n.starts_with("fg:")) {
+                to_remove.push(tag);
+            }
+        }
+        if !iter.forward_char() {
+            break;
+        }
+    }
+    for tag in to_remove {
+        buf.remove_tag(&tag, &start, &end);
+    }
+}
+
+/// Attaches a click handler on `text_view` to open `link:` tags in the default browser on Ctrl+Click
+/// (or when the buffer is read-only / Preview mode).
+pub fn attach_link_click_handler(text_view: &gtk4::TextView) {
+    let gesture = gtk4::GestureClick::new();
+    let tv = text_view.clone();
+    gesture.connect_released(move |g, _, x, y| {
+        let state = g.current_event_state();
+        let is_ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+        if tv.is_editable() && !is_ctrl {
+            return;
+        }
+        let (bx, by) = tv.window_to_buffer_coords(gtk4::TextWindowType::Widget, x as i32, y as i32);
+        if let Some(iter) = tv.iter_at_location(bx, by) {
+            for tag in iter.tags() {
+                if let Some(name) = tag.name() {
+                    if let Some(url) = name.strip_prefix("link:") {
+                        let parent = tv.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
+                        gtk4::UriLauncher::new(url).launch(
+                            parent.as_ref(),
+                            None::<&gtk4::gio::Cancellable>,
+                            |_| {},
+                        );
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    text_view.add_controller(gesture);
+}
+
 /// Loads `doc` into `text_view`'s buffer as an irreversible undo action,
 /// attaching interactive `GtkCheckButton` widgets for `Checklist` blocks.
 pub fn load_rich_doc(
@@ -256,6 +358,11 @@ pub fn load_rich_doc(
             }
             if let Some(bg) = &span.bg {
                 if let Some(tag) = get_or_create_color_tag(&table, false, bg) {
+                    buf.apply_tag(&tag, &s_iter, &e_iter);
+                }
+            }
+            if let Some(url) = &span.link {
+                if let Some(tag) = get_or_create_link_tag(&table, url) {
                     buf.apply_tag(&tag, &s_iter, &e_iter);
                 }
             }
@@ -404,6 +511,7 @@ fn extract_line_spans(
         let mut marks = Vec::new();
         let mut fg = None;
         let mut bg = None;
+        let mut link = None;
 
         for tag in probe.tags() {
             let Some(name) = tag.name() else { continue };
@@ -415,17 +523,19 @@ fn extract_line_spans(
                 TAG_CODE => marks.push(Mark::Code),
                 s if s.starts_with("fg:") => fg = Some(s[3..].to_string()),
                 s if s.starts_with("bg:") => bg = Some(s[3..].to_string()),
+                s if s.starts_with("link:") => link = Some(s[5..].to_string()),
                 _ => {}
             }
         }
 
-        if !marks.is_empty() || fg.is_some() || bg.is_some() {
+        if !marks.is_empty() || fg.is_some() || bg.is_some() || link.is_some() {
             spans.push(Span {
                 start,
                 end,
                 marks,
                 fg,
                 bg,
+                link,
             });
         }
     }
@@ -809,6 +919,7 @@ mod tests {
                         marks: vec![Mark::Bold, Mark::Italic],
                         fg: None,
                         bg: Some("#FEF08A".into()),
+                        link: None,
                     }],
                 },
             ],

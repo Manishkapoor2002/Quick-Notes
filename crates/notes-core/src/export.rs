@@ -337,6 +337,7 @@ fn parse_inline_markdown(input: &str) -> (String, Vec<Span>) {
                     marks: vec![mark],
                     fg: None,
                     bg: None,
+                    link: None,
                 });
             }
             rest = &rest[delim.len() + end_byte + delim.len()..];

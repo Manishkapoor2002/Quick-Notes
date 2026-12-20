@@ -12,7 +12,7 @@ use notes_db::DbHandle;
 
 use crate::appearance::{apply_note_style, build_appearance_popover};
 use crate::formatting_bar::{attach_editor_shortcuts, load_shortcut_config};
-use crate::rich_codec::{create_tag_table, extract_rich_doc, load_rich_doc};
+use crate::rich_codec::{attach_link_click_handler, create_tag_table, extract_rich_doc, load_rich_doc};
 use crate::sync_bus::{SyncBus, SyncEvent};
 
 /// Tracks open detached sticky windows by `note_id` to prevent duplicates.
@@ -217,6 +217,7 @@ fn build_sticky_window(
 
     let shortcuts = Rc::new(RefCell::new(load_shortcut_config(&db)));
     attach_editor_shortcuts(&text_view, schedule_save.clone(), shortcuts);
+    attach_link_click_handler(&text_view);
 
     // Wire edits
     {

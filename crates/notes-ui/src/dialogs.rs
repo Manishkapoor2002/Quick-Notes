@@ -120,3 +120,50 @@ pub fn show_delete_folder_dialog(
 
     dialog.present(Some(parent));
 }
+
+/// Prompts the user to insert or apply a hyperlink (`http://`, `https://`, `mailto:`).
+pub fn show_insert_link_dialog(
+    parent: &impl IsA<gtk4::Widget>,
+    has_selection: bool,
+    on_insert: impl Fn(String, String) + 'static,
+) {
+    let dialog = adw::AlertDialog::builder()
+        .heading("Insert Hyperlink")
+        .body("Enter an http://, https://, or mailto: URL.")
+        .build();
+
+    let vbox = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(8)
+        .build();
+
+    let label_entry = gtk4::Entry::builder()
+        .placeholder_text("Link text (optional when text is selected)")
+        .visible(!has_selection)
+        .build();
+    let url_entry = gtk4::Entry::builder()
+        .placeholder_text("https://example.com")
+        .activates_default(true)
+        .build();
+    vbox.append(&label_entry);
+    vbox.append(&url_entry);
+
+    dialog.set_extra_child(Some(&vbox));
+    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("insert", "Insert Link");
+    dialog.set_response_appearance("insert", adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("insert"));
+    dialog.set_close_response("cancel");
+
+    dialog.connect_response(None, move |_, response| {
+        if response == "insert" {
+            let url = url_entry.text().trim().to_string();
+            let label = label_entry.text().trim().to_string();
+            if !url.is_empty() {
+                on_insert(label, url);
+            }
+        }
+    });
+
+    dialog.present(Some(parent));
+}
