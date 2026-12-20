@@ -8,6 +8,7 @@ mod pdf_export;
 mod rich_codec;
 mod sticky;
 mod sync_bus;
+mod table_widget;
 
 use std::cell::RefCell;
 use std::rc::Rc;

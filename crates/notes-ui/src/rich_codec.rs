@@ -303,6 +303,21 @@ pub fn load_rich_doc(
                     prefix_chars = 1;
                 }
             }
+            BlockType::Table => {
+                if let Some(tbl) = &block.table {
+                    let mut iter = buf.end_iter();
+                    let editable = text_view.is_editable();
+                    attach_table_widget(
+                        text_view,
+                        &buf,
+                        &mut iter,
+                        tbl.clone(),
+                        editable,
+                        on_checklist_toggled.clone(),
+                    );
+                    prefix_chars = 1;
+                }
+            }
             _ => {}
         }
 
@@ -399,11 +414,16 @@ pub fn extract_rich_doc(buf: &gtk4::TextBuffer) -> RichDoc {
         let mut prefix_chars = 0i32;
 
         let mut media_path = None;
+        let mut table_data = None;
         if let Some(anchor) = line_start.child_anchor() {
             if let Some(widget) = anchor.widgets().first() {
                 if let Some(path) = widget.widget_name().strip_prefix("media:") {
                     block_type = BlockType::Image;
                     media_path = Some(path.to_string());
+                    prefix_chars = 1;
+                } else if let Some(tid) = widget.widget_name().strip_prefix("table:") {
+                    block_type = BlockType::Table;
+                    table_data = crate::table_widget::get_table_data(tid);
                     prefix_chars = 1;
                 } else {
                     block_type = BlockType::Checklist;
@@ -473,7 +493,7 @@ pub fn extract_rich_doc(buf: &gtk4::TextBuffer) -> RichDoc {
             text,
             spans,
             media_path,
-            table: None,
+            table: table_data,
         });
     }
 
@@ -659,6 +679,42 @@ fn remove_checklist_from_line(buf: &gtk4::TextBuffer, line: i32) {
         after_anchor.forward_char();
         buf.delete(&mut line_start, &mut after_anchor);
     }
+}
+
+/// Inserts an interactive `rows x cols` table widget at the cursor.
+pub fn insert_table_at_cursor(
+    text_view: &gtk4::TextView,
+    rows: usize,
+    cols: usize,
+    on_changed: Rc<dyn Fn()>,
+) {
+    let block = notes_core::Block::table(rows, cols);
+    let Some(tbl) = block.table else { return };
+    let buf = text_view.buffer();
+    buf.begin_user_action();
+    let mark = buf.get_insert();
+    let mut iter = buf.iter_at_mark(&mark);
+    if !iter.starts_line() {
+        buf.insert(&mut iter, "\n");
+    }
+    let editable = text_view.is_editable();
+    attach_table_widget(text_view, &buf, &mut iter, tbl, editable, on_changed.clone());
+    buf.insert(&mut iter, "\n");
+    buf.end_user_action();
+    on_changed();
+}
+
+fn attach_table_widget(
+    text_view: &gtk4::TextView,
+    buf: &gtk4::TextBuffer,
+    iter: &mut gtk4::TextIter,
+    tbl: notes_core::TableData,
+    editable: bool,
+    on_changed: Rc<dyn Fn()>,
+) {
+    let anchor = buf.create_child_anchor(iter);
+    let (_id, widget) = crate::table_widget::build_table_widget(tbl, editable, on_changed);
+    text_view.add_child_at_anchor(&widget, &anchor);
 }
 
 /// Inserts an image widget at the cursor on its own line.

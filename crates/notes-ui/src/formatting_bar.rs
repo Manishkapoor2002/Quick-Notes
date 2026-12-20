@@ -7,12 +7,13 @@ use gtk4::prelude::*;
 use notes_core::ShortcutConfig;
 use notes_db::DbHandle;
 
-use crate::dialogs::show_insert_link_dialog;
+use crate::dialogs::{show_insert_link_dialog, show_insert_table_dialog};
 use crate::rich_codec::{
     TAG_BOLD, TAG_CODE, TAG_ITALIC, TAG_STRIKETHROUGH, TAG_UNDERLINE, adjust_indent,
     clear_selection_fg_color, clear_selection_formatting, get_or_create_color_tag,
     handle_editor_enter, insert_checklist_at_cursor, insert_image_at_cursor,
-    insert_or_apply_hyperlink, set_current_line_heading, toggle_inline_tag, toggle_list_prefix,
+    insert_or_apply_hyperlink, insert_table_at_cursor, set_current_line_heading,
+    toggle_inline_tag, toggle_list_prefix,
 };
 
 /// Builds the compact rich-text formatting toolbar for a `GtkTextView`.
@@ -321,6 +322,26 @@ pub fn build_formatting_bar(
         });
     }
     bar.append(&shot_btn);
+
+    // Insert Table
+    let table_btn = gtk4::Button::builder()
+        .icon_name("view-grid-symbolic")
+        .tooltip_text("Insert Table (Rows × Columns)")
+        .css_classes(["flat"])
+        .build();
+    {
+        let tv = text_view.clone();
+        let cb = on_checklist_toggled.clone();
+        table_btn.connect_clicked(move |_| {
+            let tv_c = tv.clone();
+            let cb_c = cb.clone();
+            show_insert_table_dialog(&tv, move |rows, cols| {
+                insert_table_at_cursor(&tv_c, rows, cols, cb_c.clone());
+                tv_c.grab_focus();
+            });
+        });
+    }
+    bar.append(&table_btn);
 
     // Clear formatting
     let clear_btn = gtk4::Button::builder()

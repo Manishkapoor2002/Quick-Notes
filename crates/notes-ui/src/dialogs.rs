@@ -167,3 +167,43 @@ pub fn show_insert_link_dialog(
 
     dialog.present(Some(parent));
 }
+
+/// Prompts the user for row and column counts when inserting a new table.
+pub fn show_insert_table_dialog(
+    parent: &impl IsA<gtk4::Widget>,
+    on_insert: impl Fn(usize, usize) + 'static,
+) {
+    let dialog = adw::AlertDialog::builder()
+        .heading("Insert Table")
+        .body("Choose the number of rows and columns.")
+        .build();
+
+    let grid = gtk4::Grid::builder()
+        .row_spacing(8)
+        .column_spacing(12)
+        .build();
+    let rows_spin = gtk4::SpinButton::with_range(1.0, 20.0, 1.0);
+    rows_spin.set_value(3.0);
+    let cols_spin = gtk4::SpinButton::with_range(1.0, 10.0, 1.0);
+    cols_spin.set_value(3.0);
+
+    grid.attach(&gtk4::Label::new(Some("Rows:")), 0, 0, 1, 1);
+    grid.attach(&rows_spin, 1, 0, 1, 1);
+    grid.attach(&gtk4::Label::new(Some("Columns:")), 0, 1, 1, 1);
+    grid.attach(&cols_spin, 1, 1, 1, 1);
+
+    dialog.set_extra_child(Some(&grid));
+    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("insert", "Insert Table");
+    dialog.set_response_appearance("insert", adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("insert"));
+    dialog.set_close_response("cancel");
+
+    dialog.connect_response(None, move |_, response| {
+        if response == "insert" {
+            on_insert(rows_spin.value() as usize, cols_spin.value() as usize);
+        }
+    });
+
+    dialog.present(Some(parent));
+}
