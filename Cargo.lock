@@ -1290,7 +1290,7 @@ dependencies = [
 
 [[package]]
 name = "notes-core"
-version = "0.3.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1301,7 +1301,7 @@ dependencies = [
 
 [[package]]
 name = "notes-db"
-version = "0.3.0"
+version = "1.0.0"
 dependencies = [
  "async-io",
  "chrono",
@@ -1320,7 +1320,7 @@ dependencies = [
 
 [[package]]
 name = "notes-desktop"
-version = "0.3.0"
+version = "1.0.0"
 dependencies = [
  "ashpd",
  "futures-util",
@@ -1333,7 +1333,7 @@ dependencies = [
 
 [[package]]
 name = "notes-ui"
-version = "0.3.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "cairo-rs",

@@ -1,5 +1,5 @@
 Name:           quicknotes
-Version:        0.3.0
+Version:        1.0.0
 Release:        1%{?dist}
 Summary:        Fast, offline-first, zero-AI sticky and rich-text notes for Linux
 
@@ -51,5 +51,8 @@ install -Dm644 data/io.github.quicknotes.QuickNotes.metainfo.xml %{buildroot}%{_
 %{_datadir}/metainfo/io.github.quicknotes.QuickNotes.metainfo.xml
 
 %changelog
+* Sun Dec 20 2026 Quick Notes Maintainers <quicknotes@users.noreply.github.com> - 1.0.0-1
+- First major release (v1.0.0) with cross-distribution Linux packaging, security hardening, and tag management
+
 * Sun Dec 20 2026 Quick Notes Maintainers <quicknotes@users.noreply.github.com> - 0.3.0-1
 - Cross-distribution Linux compatibility and packaging release

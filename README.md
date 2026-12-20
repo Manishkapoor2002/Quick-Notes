@@ -1,26 +1,30 @@
-# Quick Notes (`quicknotes`) — v0.3.0
+# Quick Notes (`quicknotes`) — v1.0.0
 
-A fast, offline-first, strictly **zero-AI** sticky and rich-text notes application for **Linux** (Ubuntu, Debian, Linux Mint, Fedora, openSUSE, Arch Linux, plus Flatpak and AppImage), written in Rust with GTK4, Libadwaita, and embedded SQLite (WAL + FTS5).
+A fast, offline-first, strictly **zero-AI** desktop notes and floating sticky-note application for **Linux** (Ubuntu, Debian, Linux Mint, Fedora, openSUSE, Arch Linux, Flatpak, and AppImage), written in Rust with GTK 4, Libadwaita, and embedded SQLite (WAL + FTS5).
 
-- **Version:** `0.3.0`
+- **Version:** `1.0.0`
 - **Application ID:** `io.github.quicknotes.QuickNotes`
 - **License:** `GPL-3.0-or-later`
 
 ---
 
-## What's New in v0.3.0
+## Release Highlights (`v1.0.0`)
 
-- **Cross-Distribution Linux Compatibility & Packaging:** Added runtime OS/package-manager detection (`notes-desktop::distro`, `--distro-info` CLI flag, and a **Distribution & Installation** guidance panel in *Preferences → Desktop*), desktop-agnostic portal/lock prompts, `.rpm` metadata & `packaging/rpm/quicknotes.spec` (Fedora & openSUSE), Arch `packaging/arch/PKGBUILD`, portable `AppImage` builder (`packaging/appimage/build-appimage.sh`), unified `scripts/build-packages.sh`, and a multi-distro GitHub Actions CI/Release workflow (`.github/workflows/release.yml`).
-- **`Rich | MD | Split` Mode Switcher (`Ctrl+Shift+M`):** Unified `.linked` mode pill with monospace syntax-highlighted Raw Markdown (`MD`), side-by-side live rendered `Split` view, GFM table & `[label](url)` link roundtrip, and live Word / Char / Reading-Time status bar.
-- **Upgraded Undo/Redo & Trash Toast:** Deferred `DocUndoStack` across title, text, fonts, note/selection colors, lists, checklists, tables, and images, toolbar Undo/Redo buttons with cursor restoration, and `"Moved to Trash [Undo]"` toast.
-- **Git-like Commit History (`Ctrl+S`):** 5-minute coalesced auto-checkpoints, explicit **`Commit Version` (`Ctrl+S`)** with custom commit messages, and checkpoint pruning/deletion.
-- **Security Hardening:** Polkit (`/usr/bin/pkexec`) gates across locked notes, locked folders (auto-locking on navigation), trashed locked folders, `Browse Notes…` history, and tray `Backup Now`; optional keyed SQLCipher backups (`--features encryption`).
+- **Cross-Distribution Linux Support & Packaging:** Runtime OS, desktop-environment, and package-manager detection (`notes-desktop::distro`), headless `--distro-info` CLI flag, a **Distribution & Installation** guidance panel in *Preferences → Desktop*, native `.deb` and `.rpm` metadata (`packaging/rpm/quicknotes.spec`), Arch `PKGBUILD`, portable `AppImage` builder, Flatpak manifest, unified `scripts/build-packages.sh`, and a multi-distribution GitHub Actions release workflow with `SHA256SUMS`.
+- **Three-Pane Workspace & Floating Sticky Windows:** Unified `AdwOverlaySplitView` Main Hub (collapsible left navigation sidebar via `F9`, middle searchable note list with color accent strips, right editor with empty-state reset on section switches) plus detachable floating sticky windows synchronized in real time via `SyncBus`.
+- **Rich Text, Markdown & Split Editing (`Ctrl+Shift+M`):** `Rich | MD | Split` mode switcher backed by a versioned `RichDoc` JSON AST supporting headings, inline formatting, multiple foreground/highlight colors, clickable `http://`/`https://`/`mailto:` hyperlinks (`Ctrl+K`), multi-line lists and checklists, interactive editable tables (row/column add/delete, cell merge/split, alignment, colors, resize, TSV copy/paste capped at `200×50`), embedded images, clipboard image paste (`Ctrl+V`), interactive screenshot capture, text-wrapping toggle, and a live Word / Character / Reading-Time status bar.
+- **Tag Management with Note Counts:** Displays the active note count beside every tag in the sidebar, updates counts immediately when notes are tagged, trashed, restored, or permanently deleted, and displays a **Delete** button strictly for unused tags (`note_count == 0`). Database constraints block deleting any tag that still has active notes.
+- **Editor-Wide Undo/Redo & Trash Recovery:** Deferred `DocUndoStack` with toolbar Undo/Redo buttons and `Ctrl+Z` / `Ctrl+Y` (`Ctrl+Shift+Z`) covering title, text, formatting, colors, lists, checklists, tables, and media across all modes with cursor restoration, plus a *Moved to Trash [Undo]* toast.
+- **Revision History & Named Snapshots (`Ctrl+S`):** Coalesces continuous edits into 5-minute auto-checkpoints, supports manual named snapshots via **`Commit Version` (`Ctrl+S`)**, and provides preview, diff comparison, non-destructive restore, and checkpoint deletion/pruning.
+- **System-Password Locking & Fail-Closed Security:** Locks individual notes and folders (including trashed locked folders) behind Polkit (`/usr/bin/pkexec`) authentication, automatically re-locks folders when navigating away, excludes locked content from unauthenticated search and sticky windows, disables Pango markup on dynamic list rows, validates CSS colors/fonts, confines image paths to `media/` (`8192×8192` / `64 MiB` PDF buffer cap), and enforces fail-closed lock-gate checks on database errors.
+- **Verified Backups & Atomic Restore:** Dirty-aware interval SQLite online backups, daily compacted snapshots (keyed SQLCipher snapshots when built with `--features encryption`), retention pruning, backup preview/deletion, microsecond-unique `pre-restore-*` directories, and WAL-safe atomic restore with automatic rollback on mid-swap or integrity failure.
+- **Search, Import & Export:** Find & Replace within the active note (`Ctrl+F` / `Ctrl+H`), global SQLite FTS5 BM25 search across unlocked notes (`Ctrl+Shift+F`), UTF-8 Markdown/TXT import (`10 MiB` cap), and export to **PDF**, **Markdown**, **Plain Text**, or **ZIP** archives.
 
 ---
 
 ## Supported Linux Distributions
 
-Quick Notes targets **GTK 4.18+** and **Libadwaita 1.7+**. For distributions on older LTS library versions, use the **Flatpak** or **AppImage** package.
+Quick Notes targets **GTK 4.18+** and **Libadwaita 1.7+**. For distributions providing older library versions in their base repositories, use the **Flatpak** or **AppImage** package.
 
 | Distribution | Package Manager | Package / Method | Minimum Version / Notes |
 |---|---|---|---|
@@ -30,12 +34,12 @@ Quick Notes targets **GTK 4.18+** and **Libadwaita 1.7+**. For distributions on 
 | **Fedora** | `dnf` | `.rpm` | Fedora 42+ |
 | **openSUSE** | `zypper` | `.rpm` | openSUSE Tumbleweed |
 | **Arch Linux** | `pacman` | `PKGBUILD` / AUR | Rolling (`gtk4 >= 4.18`, `libadwaita >= 1.7`) |
-| **Other Linux** | Varies | Flatpak / AppImage | Any modern x86_64/aarch64 Linux desktop |
+| **Other Linux** | Varies | Flatpak / AppImage | Any modern `x86_64` / `aarch64` Linux desktop |
 
-> Check your system's detected distribution and tailored install/dependency commands anytime with:
-> ```bash
-> quicknotes --distro-info
-> ```
+Inspect the detected distribution, desktop environment, and tailored installation commands at any time:
+```bash
+quicknotes --distro-info
+```
 
 ---
 
@@ -43,11 +47,11 @@ Quick Notes targets **GTK 4.18+** and **Libadwaita 1.7+**. For distributions on 
 
 ### Ubuntu / Debian / Linux Mint (`.deb`)
 ```bash
-# Runtime dependencies (if installing binary manually)
+# Runtime dependencies (if running the binary manually)
 sudo apt update && sudo apt install -y libgtk-4-1 libadwaita-1-0 libsqlite3-0 libdbusmenu-gtk3-4
 
 # Install or upgrade
-sudo apt install ./notes-ui_0.3.0-1_amd64.deb
+sudo apt install ./notes-ui_1.0.0-1_amd64.deb
 
 # Uninstall (preserves user notes in ~/.local/share/quicknotes)
 sudo apt remove notes-ui
@@ -59,7 +63,7 @@ sudo apt remove notes-ui
 sudo dnf install -y gtk4 libadwaita sqlite-libs libdbusmenu-gtk3
 
 # Install or upgrade
-sudo dnf install ./quicknotes-0.3.0-1.*.rpm
+sudo dnf install ./quicknotes-1.0.0-1.*.rpm
 
 # Uninstall (preserves user data)
 sudo dnf remove quicknotes
@@ -71,7 +75,7 @@ sudo dnf remove quicknotes
 sudo zypper install -y gtk4 libadwaita-1-0 libsqlite3-0 libdbusmenu-gtk3-4
 
 # Install or upgrade
-sudo zypper install ./quicknotes-0.3.0-1.*.rpm
+sudo zypper install ./quicknotes-1.0.0-1.*.rpm
 
 # Uninstall (preserves user data)
 sudo zypper remove quicknotes
@@ -82,7 +86,7 @@ sudo zypper remove quicknotes
 # Runtime dependencies
 sudo pacman -S --needed gtk4 libadwaita sqlite libdbusmenu-gtk3
 
-# Build & install from PKGBUILD (installs and upgrades cleanly)
+# Build & install from PKGBUILD
 cd packaging/arch
 makepkg -si
 
@@ -108,8 +112,8 @@ flatpak uninstall io.github.quicknotes.QuickNotes
 ./packaging/appimage/build-appimage.sh
 
 # Run
-chmod +x target/appimage/QuickNotes-0.3.0-*.AppImage
-./target/appimage/QuickNotes-0.3.0-*.AppImage
+chmod +x target/appimage/QuickNotes-1.0.0-*.AppImage
+./target/appimage/QuickNotes-1.0.0-*.AppImage
 ```
 
 ---
@@ -117,34 +121,34 @@ chmod +x target/appimage/QuickNotes-0.3.0-*.AppImage
 ## Build from Source & Package Generation
 
 ```bash
-# Run all workspace tests
-cargo test --workspace
+# Run all workspace unit and integration tests
+cargo test --workspace --locked
 
-# Run the desktop app directly
+# Run the desktop application directly
 cargo run -p notes-ui
 
-# Build all available native packages for the current host
+# Build all native packages available on the current host
 ./scripts/build-packages.sh
 
 # Optional Cargo features:
-#   --features spellcheck   (offline Enchant/Hunspell via libspelling)
-#   --features encryption   (SQLCipher + oo7 Secret Service Keyring)
+#   --features spellcheck   (offline spellcheck support)
+#   --features encryption   (SQLCipher + oo7 Secret Service keyring)
 ```
 
-### Low-Memory Mode (Cairo Renderer)
-For low-RAM setups, launch with GTK4's Cairo renderer to cut resident PSS roughly 2×–3×:
+### Low-Memory Rendering Mode
+Launch with GTK 4's Cairo renderer to reduce resident memory usage:
 ```bash
 GSK_RENDERER=cairo quicknotes
 ```
 
 ---
 
-## Desktop Environment Notes & Troubleshooting
+## Desktop Integration & Troubleshooting
 
-- **Wayland (`GNOME`, `KDE Plasma`, `Sway/Hyprland`):** Global shortcuts use `xdg-desktop-portal` (`GlobalShortcuts`). If your compositor does not expose `GlobalShortcuts`, bind `quicknotes --quick-add` in your desktop environment's Keyboard Shortcuts settings.
-- **X11 (`Xfce`, `Cinnamon`, `MATE`, `i3`):** Window rendering, system tray (`ksni` StatusNotifierItem), and local shortcuts work out of the box; ensure a StatusNotifier-compatible tray plugin is active on Xfce/MATE if the tray icon is hidden.
-- **Missing GTK 4.18 / Libadwaita 1.7 on older LTS distros:** Use the Flatpak manifest (`data/io.github.quicknotes.QuickNotes.yml`) which bundles the `org.gnome.Platform//50` runtime.
-- **User Data Location:** Notes, SQLite WAL database, and backups are stored in `$XDG_DATA_HOME/quicknotes/` (default `~/.local/share/quicknotes/`). Uninstalling system packages never deletes your notes.
+- **Wayland (`GNOME`, `KDE Plasma`, `Sway/Hyprland`):** Global shortcuts use `xdg-desktop-portal` (`GlobalShortcuts`). If unavailable, bind `quicknotes --quick-add` in your desktop environment's Keyboard Shortcuts settings.
+- **X11 (`Xfce`, `Cinnamon`, `MATE`, `i3`):** Window rendering, system tray (`ksni` StatusNotifierItem), and local shortcuts operate directly; ensure a StatusNotifier-compatible tray plugin is active where required.
+- **Polkit Authentication:** System-password locking requires `/usr/bin/pkexec` and a running desktop Polkit agent. It is disabled inside the Flatpak sandbox.
+- **Data Storage:** Notes, SQLite WAL database, media (`0600`), and backups reside under `$XDG_DATA_HOME/quicknotes/` (default `~/.local/share/quicknotes/`). Uninstalling system packages never deletes user data.
 
 ---
 
