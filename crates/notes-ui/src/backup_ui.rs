@@ -195,6 +195,7 @@ pub fn build_backups_preferences_page(
     history_group.set_header_suffix(Some(&backup_now_btn));
 
     let rows_holder: Rc<RefCell<Vec<adw::ActionRow>>> = Rc::new(RefCell::new(Vec::new()));
+    let refresh_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
 
     let refresh_history: Rc<dyn Fn()> = {
         let history_group = history_group.clone();
@@ -203,6 +204,7 @@ pub fn build_backups_preferences_page(
         let policy = policy.clone();
         let parent_win = parent_win.clone();
         let on_restored = on_restored.clone();
+        let slot_c = refresh_slot.clone();
 
         Rc::new(move || {
             for old in rows_holder.borrow_mut().drain(..) {
@@ -313,12 +315,67 @@ pub fn build_backups_preferences_page(
                     confirm.present(Some(&win_r));
                 });
                 row.add_suffix(&restore_btn);
+
+                let del_btn = gtk4::Button::builder()
+                    .icon_name("user-trash-symbolic")
+                    .tooltip_text("Delete this backup file to free disk space")
+                    .css_classes(["flat", "destructive-action"])
+                    .valign(gtk4::Align::Center)
+                    .build();
+                {
+                    let db_d = db.clone();
+                    let win_d = parent_win.clone();
+                    let path_d = entry.path.clone();
+                    let name_d = name.to_string();
+                    let slot_d = slot_c.clone();
+                    del_btn.connect_clicked(move |_| {
+                        let confirm = adw::AlertDialog::builder()
+                            .heading(format!("Delete Backup \"{name_d}\"?"))
+                            .body("This backup file will be permanently removed from disk to free space.")
+                            .build();
+                        confirm.add_response("cancel", "Cancel");
+                        confirm.add_response("delete", "Delete Backup");
+                        confirm.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+                        confirm.set_default_response(Some("cancel"));
+                        confirm.set_close_response("cancel");
+
+                        let db_exec = db_d.clone();
+                        let p_exec = path_d.clone();
+                        let slot_exec = slot_d.clone();
+                        confirm.connect_response(None, move |_, resp| {
+                            if resp == "delete" {
+                                let p_del = p_exec.clone();
+                                let slot_r = slot_exec.clone();
+                                let do_delete = move || {
+                                    if std::fs::remove_file(&p_del).is_ok() {
+                                        if let Some(rf) = slot_r.borrow().as_ref() {
+                                            rf();
+                                        }
+                                    }
+                                };
+                                if db_has_locked_items(&db_exec) {
+                                    verify_system_password_async(move |res| {
+                                        if res.is_ok() {
+                                            do_delete();
+                                        }
+                                    });
+                                } else {
+                                    do_delete();
+                                }
+                            }
+                        });
+                        confirm.present(Some(&win_d));
+                    });
+                }
+                row.add_suffix(&del_btn);
+
                 history_group.add(&row);
                 rows_holder.borrow_mut().push(row);
             }
         })
     };
 
+    *refresh_slot.borrow_mut() = Some(refresh_history.clone());
     refresh_history();
 
     {
