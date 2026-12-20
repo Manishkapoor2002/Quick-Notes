@@ -522,22 +522,52 @@ pub fn toggle_list_prefix(buf: &gtk4::TextBuffer, ordered: bool) {
     buf.insert(&mut start, prefix);
 }
 
-/// Adjusts paragraph indentation (`indent-1`..`indent-4`) on the current line.
+/// Adjusts indentation by 4 spaces across the current line or all selected lines
+/// (works on empty lines as well as multi-line selections).
 pub fn adjust_indent(buf: &gtk4::TextBuffer, delta: i8) {
-    let (start, end) = current_line_bounds(buf);
-    let mut current = 0u8;
-    for lvl in 1..=4u8 {
-        if let Some(tag) = buf.tag_table().lookup(&format!("indent-{lvl}")) {
-            if start.has_tag(&tag) {
-                current = lvl;
+    let (start_line, end_line) = if let Some((sel_start, sel_end)) = buf.selection_bounds() {
+        let s_line = sel_start.line();
+        let mut e_line = sel_end.line();
+        if e_line > s_line && sel_end.starts_line() {
+            e_line -= 1;
+        }
+        (s_line, e_line)
+    } else {
+        let mark = buf.get_insert();
+        let line = buf.iter_at_mark(&mark).line();
+        (line, line)
+    };
+
+    buf.begin_user_action();
+    for line in start_line..=end_line {
+        let Some(mut line_start) = buf.iter_at_line(line) else {
+            continue;
+        };
+        let mut line_end = line_start;
+        if !line_end.ends_line() {
+            line_end.forward_to_line_end();
+        }
+        for lvl in 1..=4u8 {
+            buf.remove_tag_by_name(&format!("indent-{lvl}"), &line_start, &line_end);
+        }
+
+        if delta > 0 {
+            buf.insert(&mut line_start, "    ");
+        } else if delta < 0 {
+            let line_text = buf.text(&line_start, &line_end, false);
+            let remove_chars = if line_text.starts_with('\t') {
+                1
+            } else {
+                line_text.chars().take(4).take_while(|&c| c == ' ').count()
+            };
+            if remove_chars > 0 {
+                let mut del_end = line_start;
+                del_end.forward_chars(remove_chars as i32);
+                buf.delete(&mut line_start, &mut del_end);
             }
         }
-        buf.remove_tag_by_name(&format!("indent-{lvl}"), &start, &end);
     }
-    let next = (current as i8 + delta).clamp(0, 4) as u8;
-    if next > 0 {
-        buf.apply_tag_by_name(&format!("indent-{next}"), &start, &end);
-    }
+    buf.end_user_action();
 }
 
 /// Clears all inline formatting tags on the current selection.
