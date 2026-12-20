@@ -13,7 +13,8 @@ use notes_db::DbHandle;
 use crate::appearance::{apply_note_style, build_appearance_popover};
 use crate::formatting_bar::{attach_editor_shortcuts, load_shortcut_config};
 use crate::rich_codec::{
-    DocUndoStack, attach_link_click_handler, create_tag_table, extract_rich_doc, load_rich_doc,
+    DocUndoStack, attach_link_click_handler, create_tag_table, cursor_char_offset,
+    extract_rich_doc, load_rich_doc,
 };
 use crate::sync_bus::{SyncBus, SyncEvent};
 
@@ -192,8 +193,10 @@ fn build_sticky_window(
                 src.remove();
             }
             let title = title_entry.text().to_string();
-            let doc = extract_rich_doc(&text_view.buffer());
-            undo_s.borrow_mut().push(doc.clone());
+            let buf = text_view.buffer();
+            let cursor_offset = cursor_char_offset(&buf);
+            let doc = extract_rich_doc(&buf);
+            undo_s.borrow_mut().push_with_cursor(doc.clone(), cursor_offset);
             bus.publish(SyncEvent::NoteContentUpdated {
                 note_id,
                 title: title.clone(),

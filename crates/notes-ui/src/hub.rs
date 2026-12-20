@@ -30,7 +30,8 @@ use crate::formatting_bar::{
 use crate::history_ui::show_note_history_dialog;
 use crate::pdf_export::export_note_to_pdf;
 use crate::rich_codec::{
-    DocUndoStack, attach_link_click_handler, create_tag_table, extract_rich_doc, load_rich_doc,
+    DocUndoStack, attach_link_click_handler, create_tag_table, cursor_char_offset,
+    extract_rich_doc, load_rich_doc,
 };
 use crate::sticky::StickyManager;
 use crate::sync_bus::{SyncBus, SyncEvent};
@@ -80,6 +81,7 @@ struct HubState {
 #[derive(Clone)]
 struct HubWidgets {
     window: adw::ApplicationWindow,
+    toast_overlay: adw::ToastOverlay,
     sidebar_list: gtk4::ListBox,
     folders_list: gtk4::ListBox,
     tags_list: gtk4::ListBox,
@@ -499,7 +501,9 @@ pub fn build_main_hub(
         .collapsed(false)
         .build();
 
-    window.set_content(Some(&split_view));
+    let toast_overlay = adw::ToastOverlay::new();
+    toast_overlay.set_child(Some(&split_view));
+    window.set_content(Some(&toast_overlay));
     {
         let sv = split_view.clone();
         sidebar_toggle_btn.connect_clicked(move |_| {
@@ -548,6 +552,7 @@ pub fn build_main_hub(
 
     let widgets = HubWidgets {
         window: window.clone(),
+        toast_overlay: toast_overlay.clone(),
         sidebar_list,
         folders_list,
         tags_list,
@@ -596,7 +601,7 @@ pub fn build_main_hub(
         })
     };
     *on_replace_slot.borrow_mut() = Some(on_checklist_toggled.clone());
-    let fmt_bar = build_formatting_bar(&text_view, on_checklist_toggled.clone());
+    let fmt_bar = build_formatting_bar(&text_view, on_checklist_toggled.clone(), undo_stack.clone());
     editor_vbox.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
     editor_vbox.append(&fmt_bar);
     attach_editor_shortcuts(&text_view, on_checklist_toggled, shortcuts, undo_stack);
@@ -949,6 +954,22 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                     st_c.borrow_mut().selected_note_id = None;
                     wc_c.editor_stack.set_visible_child_name("empty");
                     refresh_notes_list(&st_c, &wc_c);
+
+                    let toast = adw::Toast::builder()
+                        .title("Moved to Trash")
+                        .button_label("Undo")
+                        .timeout(5)
+                        .build();
+                    let st_u = st_c.clone();
+                    let wc_u = wc_c.clone();
+                    toast.connect_button_clicked(move |_| {
+                        let db_u = st_u.borrow().db.clone();
+                        if db_u.set_note_trashed(id, false).is_ok() {
+                            refresh_notes_list(&st_u, &wc_u);
+                            load_note_into_editor(&st_u, &wc_u, id);
+                        }
+                    });
+                    wc_c.toast_overlay.add_toast(toast);
                 });
             }
         });
@@ -1846,9 +1867,10 @@ fn schedule_debounced_save(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         extract_rich_doc(&buf)
     };
 
+    let cursor_offset = cursor_char_offset(&buf);
     let (bus, src) = {
         let mut s = state.borrow_mut();
-        s.undo_stack.borrow_mut().push(doc.clone());
+        s.undo_stack.borrow_mut().push_with_cursor(doc.clone(), cursor_offset);
         s.dirty_note = Some((note_id, title.clone(), doc.clone()));
         let src = s.hub_source_id;
         if let Some(deb_src) = s.debounce_source.take() {

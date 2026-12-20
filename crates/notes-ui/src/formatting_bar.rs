@@ -12,14 +12,53 @@ use crate::rich_codec::{
     DocUndoStack, TAG_BOLD, TAG_CODE, TAG_ITALIC, TAG_STRIKETHROUGH, TAG_UNDERLINE,
     adjust_indent, clear_selection_fg_color, clear_selection_formatting, get_or_create_color_tag,
     handle_editor_enter, insert_checklist_at_cursor, insert_image_at_cursor,
-    insert_or_apply_hyperlink, insert_table_at_cursor, load_rich_doc, set_current_line_heading,
-    toggle_inline_tag, toggle_list_prefix,
+    insert_or_apply_hyperlink, insert_table_at_cursor, load_rich_doc, restore_cursor_offset,
+    set_current_line_heading, toggle_inline_tag, toggle_list_prefix,
 };
+
+/// Performs undo on `text_view` without wiping the redo stack.
+pub fn perform_undo(
+    tv: &gtk4::TextView,
+    undo_stack: &Rc<RefCell<DocUndoStack>>,
+    on_changed: &Rc<dyn Fn()>,
+) {
+    if !tv.is_editable() {
+        return;
+    }
+    let prev = undo_stack.borrow_mut().undo();
+    if let Some(entry) = prev {
+        undo_stack.borrow_mut().restoring = true;
+        load_rich_doc(tv, &entry.doc, on_changed.clone());
+        restore_cursor_offset(&tv.buffer(), entry.cursor_offset);
+        on_changed();
+        undo_stack.borrow_mut().restoring = false;
+    }
+}
+
+/// Performs redo on `text_view` without wiping the redo stack.
+pub fn perform_redo(
+    tv: &gtk4::TextView,
+    undo_stack: &Rc<RefCell<DocUndoStack>>,
+    on_changed: &Rc<dyn Fn()>,
+) {
+    if !tv.is_editable() {
+        return;
+    }
+    let next = undo_stack.borrow_mut().redo();
+    if let Some(entry) = next {
+        undo_stack.borrow_mut().restoring = true;
+        load_rich_doc(tv, &entry.doc, on_changed.clone());
+        restore_cursor_offset(&tv.buffer(), entry.cursor_offset);
+        on_changed();
+        undo_stack.borrow_mut().restoring = false;
+    }
+}
 
 /// Builds the compact rich-text formatting toolbar for a `GtkTextView`.
 pub fn build_formatting_bar(
     text_view: &gtk4::TextView,
     on_checklist_toggled: Rc<dyn Fn()>,
+    undo_stack: Rc<RefCell<DocUndoStack>>,
 ) -> gtk4::Box {
     let bar = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
@@ -29,6 +68,50 @@ pub fn build_formatting_bar(
         .margin_top(4)
         .margin_bottom(4)
         .build();
+
+    let undo_btn = gtk4::Button::builder()
+        .icon_name("edit-undo-symbolic")
+        .tooltip_text("Undo (Ctrl+Z)")
+        .css_classes(["flat"])
+        .sensitive(false)
+        .build();
+    {
+        let tv = text_view.clone();
+        let us = undo_stack.clone();
+        let cb = on_checklist_toggled.clone();
+        undo_btn.connect_clicked(move |_| {
+            perform_undo(&tv, &us, &cb);
+            tv.grab_focus();
+        });
+    }
+    bar.append(&undo_btn);
+
+    let redo_btn = gtk4::Button::builder()
+        .icon_name("edit-redo-symbolic")
+        .tooltip_text("Redo (Ctrl+Y)")
+        .css_classes(["flat"])
+        .sensitive(false)
+        .build();
+    {
+        let tv = text_view.clone();
+        let us = undo_stack.clone();
+        let cb = on_checklist_toggled.clone();
+        redo_btn.connect_clicked(move |_| {
+            perform_redo(&tv, &us, &cb);
+            tv.grab_focus();
+        });
+    }
+    bar.append(&redo_btn);
+    {
+        let u_btn = undo_btn.clone();
+        let r_btn = redo_btn.clone();
+        undo_stack.borrow_mut().set_on_change(Rc::new(move |can_u, can_r| {
+            u_btn.set_sensitive(can_u);
+            r_btn.set_sensitive(can_r);
+        }));
+    }
+
+    bar.append(&gtk4::Separator::new(gtk4::Orientation::Vertical));
 
     let add_inline_btn = |icon: &str, tooltip: &str, tag: &'static str| {
         let btn = gtk4::Button::builder()
@@ -531,13 +614,7 @@ pub fn attach_editor_shortcuts(
         }
         if has_ctrl && !has_shift && matches!(key, gdk::Key::z | gdk::Key::Z) {
             if tv.is_editable() {
-                let prev = undo_stack.borrow_mut().undo();
-                if let Some(prev_doc) = prev {
-                    undo_stack.borrow_mut().restoring = true;
-                    load_rich_doc(&tv, &prev_doc, on_checklist_toggled.clone());
-                    undo_stack.borrow_mut().restoring = false;
-                    on_checklist_toggled();
-                }
+                perform_undo(&tv, &undo_stack, &on_checklist_toggled);
                 return glib::Propagation::Stop;
             }
         }
@@ -545,13 +622,7 @@ pub fn attach_editor_shortcuts(
             || (has_ctrl && has_shift && matches!(key, gdk::Key::z | gdk::Key::Z))
         {
             if tv.is_editable() {
-                let next = undo_stack.borrow_mut().redo();
-                if let Some(next_doc) = next {
-                    undo_stack.borrow_mut().restoring = true;
-                    load_rich_doc(&tv, &next_doc, on_checklist_toggled.clone());
-                    undo_stack.borrow_mut().restoring = false;
-                    on_checklist_toggled();
-                }
+                perform_redo(&tv, &undo_stack, &on_checklist_toggled);
                 return glib::Propagation::Stop;
             }
         }

@@ -7,50 +7,102 @@ use gtk4::pango;
 use gtk4::prelude::*;
 use notes_core::{Block, BlockType, Mark, RICH_DOC_VERSION, RichDoc, Span, char_len};
 
+/// Snapshot entry in `DocUndoStack` preserving both document state and cursor offset.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UndoEntry {
+    pub doc: RichDoc,
+    pub cursor_offset: i32,
+}
+
 /// Full-document `RichDoc` undo/redo stack covering text, tags, colors, images, screenshots,
 /// tables, checklists, and links.
 #[derive(Clone, Default)]
 pub struct DocUndoStack {
-    undo: Vec<RichDoc>,
-    redo: Vec<RichDoc>,
+    undo: Vec<UndoEntry>,
+    redo: Vec<UndoEntry>,
     pub restoring: bool,
+    on_change: Option<Rc<dyn Fn(bool, bool)>>,
 }
 
 impl DocUndoStack {
+    pub fn set_on_change(&mut self, cb: Rc<dyn Fn(bool, bool)>) {
+        self.on_change = Some(cb);
+        self.notify();
+    }
+
+    fn notify(&self) {
+        if let Some(cb) = &self.on_change {
+            cb(self.can_undo(), self.can_redo());
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.undo.len() > 1
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
     pub fn reset(&mut self, initial: RichDoc) {
         self.undo.clear();
         self.redo.clear();
-        self.undo.push(initial);
+        self.undo.push(UndoEntry {
+            doc: initial,
+            cursor_offset: 0,
+        });
+        self.notify();
     }
 
     pub fn push(&mut self, doc: RichDoc) {
+        self.push_with_cursor(doc, 0);
+    }
+
+    pub fn push_with_cursor(&mut self, doc: RichDoc, cursor_offset: i32) {
         if self.restoring {
             return;
         }
-        if self.undo.last() == Some(&doc) {
+        if self.undo.last().map(|e| &e.doc) == Some(&doc) {
             return;
         }
-        self.undo.push(doc);
+        self.undo.push(UndoEntry { doc, cursor_offset });
         if self.undo.len() > 100 {
             self.undo.remove(0);
         }
         self.redo.clear();
+        self.notify();
     }
 
-    pub fn undo(&mut self) -> Option<RichDoc> {
+    pub fn undo(&mut self) -> Option<UndoEntry> {
         if self.undo.len() <= 1 {
             return None;
         }
         let current = self.undo.pop()?;
         self.redo.push(current);
-        self.undo.last().cloned()
+        let prev = self.undo.last().cloned();
+        self.notify();
+        prev
     }
 
-    pub fn redo(&mut self) -> Option<RichDoc> {
+    pub fn redo(&mut self) -> Option<UndoEntry> {
         let next = self.redo.pop()?;
         self.undo.push(next.clone());
+        self.notify();
         Some(next)
     }
+}
+
+/// Returns the current insert cursor offset in Unicode characters.
+pub fn cursor_char_offset(buf: &gtk4::TextBuffer) -> i32 {
+    let mark = buf.get_insert();
+    buf.iter_at_mark(&mark).offset()
+}
+
+/// Restores the insert cursor to `offset` (clamped to buffer length).
+pub fn restore_cursor_offset(buf: &gtk4::TextBuffer, offset: i32) {
+    let clamped = offset.clamp(0, buf.char_count());
+    let iter = buf.iter_at_offset(clamped);
+    buf.place_cursor(&iter);
 }
 
 pub const TAG_BOLD: &str = "bold";
