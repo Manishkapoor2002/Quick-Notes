@@ -1,12 +1,12 @@
 # Agent.md — Quick Notes (`quicknotes`) Engineering Guide
 
-> **Release Target:** `v0.2.0` (`io.github.quicknotes.QuickNotes`, `GPL-3.0-or-later`)
+> **Release Target:** `v0.3.0` (`io.github.quicknotes.QuickNotes`, `GPL-3.0-or-later`)
 
 ---
 
 ## 1. App Idea & Product Vision
 
-**`quicknotes`** (`io.github.quicknotes.QuickNotes`) is a **local-first, crash-safe, instantaneous Ubuntu desktop notes application** written in Rust.
+**`quicknotes`** (`io.github.quicknotes.QuickNotes`) is a **local-first, crash-safe, instantaneous Linux desktop notes application** written in Rust.
 
 It combines:
 - **Windows Sticky Notes ergonomics:** Per-note pastel/custom colors, detachable compact floating sticky windows, and instant global quick-capture (`Super+Shift+N` / `ksni` system tray).
@@ -25,13 +25,13 @@ It combines:
 | Area | Implemented Decision |
 |---|---|
 | **Windowing Model** | Hybrid: Unified Libadwaita Main Hub (`AdwOverlaySplitView` + `AdwToastOverlay`) + **"Pop Out as Sticky"** detached `AdwWindow`s synced in real time via `SyncBus` |
-| **Target OS & Desktop** | **Ubuntu 26.04 LTS (GNOME 50, Wayland-only)** primary, with graceful fallback on Ubuntu 24.04 LTS (GNOME 46) |
+| **Target OS & Desktop** | **Cross-Distribution Linux** (Ubuntu 25.04+/26.04, Debian 13+, Linux Mint, Fedora 42+, openSUSE Tumbleweed, Arch Linux) on Wayland & X11 (GNOME, KDE Plasma, Xfce, Cinnamon), with Flatpak/AppImage for older LTS releases |
 | **Editor Paradigm** | True WYSIWYG rich text (`GtkTextView` + `GtkTextTag` + `GtkTextChildAnchor`) backed by a versioned **JSON block-and-span AST (`RichDoc`)**, **`Rich \| MD \| Split`** mode switcher (`Ctrl+Shift+M`) with live Markdown syntax highlighting & GFM table/link roundtrip, editor-wide deferred `DocUndoStack` (`title`, `doc`, `style`, `cursor_offset`), interactive `GtkGrid` tables, and `cairo-rs` PDF export |
 | **Database Schema** | `SCHEMA_V1` (notes, folders, tags, FTS5 + triggers), `SCHEMA_V2` (`is_locked` on notes/folders), `SCHEMA_V3` (`note_revisions`, `folder_revisions`), `SCHEMA_V4` (`folders.is_trashed`) |
 | **At-Rest Data Security** | Standard SQLite + `0700`/`0600` permissions + `/usr/bin/pkexec` Polkit gating (active + trashed folders, tray backups, history) in v0.2.0; `SQLCipher` + `oo7` GNOME Keyring wired behind optional `--features encryption` (including keyed interval & daily backups) |
 | **Auto-Backup Policy** | Dirty-aware hot backups every 30 min (keep 12) + daily `VACUUM INTO` compacted snapshot (keep 7 daily, 4 weekly) in `$XDG_DATA_HOME/quicknotes/backups/` (user-overridable), with preview, delete, and WAL-safe restore |
 | **Quick Capture & Tray** | Pure-Rust `ksni` D-Bus tray icon (`StatusNotifierItem`) + `ashpd` `GlobalShortcuts` (`Super+Shift+N`), `Background` autostart, `Screenshot` portal + `--quick-add` / `--start-minimized` CLI flags |
-| **Packaging** | Native `.deb` via `cargo-deb` (primary) + GNOME 50 Flatpak manifest (`org.gnome.Platform//50`) |
+| **Packaging** | `.deb` (`cargo-deb`), `.rpm` (`cargo-generate-rpm` + `packaging/rpm/quicknotes.spec`), Arch `packaging/arch/PKGBUILD`, `AppImage` (`packaging/appimage/build-appimage.sh`), and Flatpak (`data/io.github.quicknotes.QuickNotes.yml`) |
 
 ---
 
@@ -48,8 +48,9 @@ crates/
   notes-db/                   # rusqlite (bundled, backup) + rusqlite_migration, SQL migrations V1-V4,
                               # single-writer DbActor std::thread, 2-tier Backup/Restore engine,
                               # GFS pruner. Optional `encryption` feature (sqlcipher + oo7).
-  notes-desktop/              # Ubuntu/Linux integration: ksni SNI tray, pkexec Polkit auth,
-                              # ashpd GlobalShortcuts/Background/Screenshot portals, XDG paths.
+  notes-desktop/              # Cross-distro Linux integration: /etc/os-release distro detection,
+                              # ksni SNI tray, pkexec Polkit auth, ashpd GlobalShortcuts/Background/
+                              # Screenshot portals, XDG paths.
   notes-ui/                   # Binary crate (`quicknotes`): gtk4 + libadwaita + relm4, Main Hub,
                               # Sticky Windows, GtkTextBuffer <-> RichDoc codec, table_widget,
                               # find_bar, formatting_bar, pdf_export, history_ui, backup_ui,

@@ -526,7 +526,7 @@ pub fn build_main_hub(
     let locked_status = adw::StatusPage::builder()
         .icon_name("changes-prevent-symbolic")
         .title("Private Note Locked")
-        .description("Authenticate with your Ubuntu system password to view or edit this note.")
+        .description("Authenticate with your Linux system password to view or edit this note.")
         .child(&unlock_note_btn)
         .build();
 

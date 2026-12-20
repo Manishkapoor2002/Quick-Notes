@@ -30,6 +30,12 @@ use crate::sync_bus::SyncBus;
 const APP_ID: &str = "io.github.quicknotes.QuickNotes";
 
 fn main() -> anyhow::Result<()> {
+    if std::env::args().any(|a| a == "--distro-info") {
+        let guidance = notes_desktop::distro::detect_current_guidance();
+        print!("{}", notes_desktop::distro::format_distro_report(&guidance));
+        return Ok(());
+    }
+
     let data_dir = paths::data_dir();
     let db_path = data_dir.join("notes.db");
     let backup_dir = data_dir.join("backups");

@@ -2,7 +2,7 @@
 Type=Application
 Name=Quick Notes
 GenericName=Sticky & Rich Notes
-Comment=Fast, offline-first, zero-AI sticky and rich-text notes for Ubuntu
+Comment=Fast, offline-first, zero-AI sticky and rich-text notes for Linux
 Exec=quicknotes %u
 Icon=io.github.quicknotes.QuickNotes
 Terminal=false

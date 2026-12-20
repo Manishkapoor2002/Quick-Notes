@@ -1,0 +1,20 @@
+pkgbase = quicknotes
+	pkgdesc = Fast, offline-first, zero-AI sticky and rich-text notes for Linux
+	pkgver = 0.3.0
+	pkgrel = 1
+	url = https://github.com/Manishkapoor2002/Quick-Notes
+	arch = x86_64
+	arch = aarch64
+	license = GPL-3.0-or-later
+	makedepends = cargo
+	makedepends = pkgconf
+	depends = gtk4
+	depends = libadwaita
+	depends = sqlite
+	depends = libdbusmenu-gtk3
+	optdepends = xdg-desktop-portal: Wayland GlobalShortcuts and Background portals
+	optdepends = grim: Wayland screenshot capture fallback
+	source = quicknotes-0.3.0.tar.gz::https://github.com/Manishkapoor2002/Quick-Notes/archive/refs/tags/v0.3.0.tar.gz
+	sha256sums = SKIP
+
+pkgname = quicknotes

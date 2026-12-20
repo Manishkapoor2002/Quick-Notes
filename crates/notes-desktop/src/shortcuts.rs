@@ -46,7 +46,7 @@ pub fn register_quick_add_shortcut(
                     Ok(p) => p,
                     Err(e) => {
                         let msg = format!(
-                            "GlobalShortcuts portal unavailable ({e}). On Ubuntu 24.04, bind `quicknotes --quick-add` in GNOME Settings -> Keyboard Shortcuts."
+                            "GlobalShortcuts portal unavailable ({e}). Bind `quicknotes --quick-add` in your desktop environment's Keyboard Shortcuts settings."
                         );
                         let _ = stat_tx.send(HotkeyStatus::DeniedOrUnavailable(msg));
                         return;

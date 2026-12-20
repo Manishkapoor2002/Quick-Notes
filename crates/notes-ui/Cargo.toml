@@ -3,7 +3,7 @@ name = "notes-ui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Fast, offline-first, zero-AI sticky and rich-text notes for Ubuntu"
+description = "Fast, offline-first, zero-AI sticky and rich-text notes for Linux"
 
 [[bin]]
 name = "quicknotes"
@@ -20,6 +20,20 @@ assets = [
     ["../../data/io.github.quicknotes.QuickNotes.svg", "usr/share/icons/hicolor/scalable/apps/io.github.quicknotes.QuickNotes.svg", "644"],
     ["../../data/io.github.quicknotes.QuickNotes.metainfo.xml", "usr/share/metainfo/io.github.quicknotes.QuickNotes.metainfo.xml", "644"],
 ]
+
+[package.metadata.generate-rpm]
+assets = [
+    { source = "target/release/quicknotes", dest = "/usr/bin/quicknotes", mode = "755" },
+    { source = "data/io.github.quicknotes.QuickNotes.desktop", dest = "/usr/share/applications/io.github.quicknotes.QuickNotes.desktop", mode = "644" },
+    { source = "data/io.github.quicknotes.QuickNotes.svg", dest = "/usr/share/icons/hicolor/scalable/apps/io.github.quicknotes.QuickNotes.svg", mode = "644" },
+    { source = "data/io.github.quicknotes.QuickNotes.metainfo.xml", dest = "/usr/share/metainfo/io.github.quicknotes.QuickNotes.metainfo.xml", mode = "644" },
+]
+
+[package.metadata.generate-rpm.requires]
+gtk4 = ">= 4.18"
+libadwaita = ">= 1.7"
+sqlite-libs = "*"
+libdbusmenu-gtk3 = "*"
 
 [features]
 default = []

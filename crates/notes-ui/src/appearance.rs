@@ -407,7 +407,7 @@ pub fn show_preferences_dialog(
 
     let autostart_row = adw::SwitchRow::builder()
         .title("Start Minimized on Login")
-        .subtitle("Launch quietly into the system tray when logging into Ubuntu")
+        .subtitle("Launch quietly into the system tray when logging into your desktop")
         .active(autostart::is_autostart_enabled(app_id))
         .build();
     {
@@ -419,7 +419,9 @@ pub fn show_preferences_dialog(
     tray_group.add(&autostart_row);
 
     let hotkey_subtitle = match &*hotkey_status.borrow() {
-        HotkeyStatus::PendingConsent => "Waiting for GNOME GlobalShortcuts consent…".to_string(),
+        HotkeyStatus::PendingConsent => {
+            "Waiting for Desktop Portal GlobalShortcuts consent…".to_string()
+        }
         HotkeyStatus::Bound(desc) => format!("Bound via Wayland portal: {desc}"),
         HotkeyStatus::DeniedOrUnavailable(msg) => msg.clone(),
     };
@@ -430,6 +432,59 @@ pub fn show_preferences_dialog(
     tray_group.add(&hotkey_row);
 
     desktop_page.add(&tray_group);
+
+    let distro_guidance = notes_desktop::distro::detect_current_guidance();
+    let distro_group = adw::PreferencesGroup::builder()
+        .title("Distribution & Installation")
+        .description("Detected Linux environment and tailored package guidance")
+        .build();
+
+    let os_row = adw::ActionRow::builder()
+        .title("Detected OS")
+        .subtitle(&format!(
+            "{} ({:?})",
+            distro_guidance.os.pretty_name, distro_guidance.ecosystem
+        ))
+        .use_markup(false)
+        .build();
+    distro_group.add(&os_row);
+
+    let de_row = adw::ActionRow::builder()
+        .title("Desktop Environment")
+        .subtitle(&distro_guidance.desktop_env)
+        .use_markup(false)
+        .build();
+    distro_group.add(&de_row);
+
+    let method_row = adw::ActionRow::builder()
+        .title("Recommended Package")
+        .subtitle(distro_guidance.preferred_method)
+        .use_markup(false)
+        .build();
+    distro_group.add(&method_row);
+
+    let install_row = adw::ActionRow::builder()
+        .title("Install Command")
+        .subtitle(distro_guidance.install_command)
+        .use_markup(false)
+        .build();
+    distro_group.add(&install_row);
+
+    let deps_row = adw::ActionRow::builder()
+        .title("Runtime Dependencies")
+        .subtitle(distro_guidance.runtime_deps_command)
+        .use_markup(false)
+        .build();
+    distro_group.add(&deps_row);
+
+    let note_row = adw::ActionRow::builder()
+        .title("Desktop Integration Note")
+        .subtitle(&distro_guidance.desktop_note)
+        .use_markup(false)
+        .build();
+    distro_group.add(&note_row);
+
+    desktop_page.add(&distro_group);
     dialog.add(&desktop_page);
 
     let shortcuts_page = build_shortcuts_preferences_page(&db, shortcuts);
