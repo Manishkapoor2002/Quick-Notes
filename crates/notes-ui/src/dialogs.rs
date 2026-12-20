@@ -94,3 +94,29 @@ pub fn show_empty_trash_dialog(
 
     dialog.present(Some(parent));
 }
+
+/// Confirms deleting a folder while keeping its notes as unfiled in All Notes.
+pub fn show_delete_folder_dialog(
+    parent: &impl IsA<gtk4::Widget>,
+    folder_name: &str,
+    on_confirm: impl Fn() + 'static,
+) {
+    let dialog = adw::AlertDialog::builder()
+        .heading(format!("Delete Folder \"{folder_name}\"?"))
+        .body("Notes inside this folder will be kept and moved to All Notes.")
+        .build();
+
+    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("delete", "Delete Folder");
+    dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+
+    dialog.connect_response(None, move |_, response| {
+        if response == "delete" {
+            on_confirm();
+        }
+    });
+
+    dialog.present(Some(parent));
+}

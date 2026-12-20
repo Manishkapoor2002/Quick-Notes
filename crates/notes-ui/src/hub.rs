@@ -18,7 +18,10 @@ use notes_desktop::auth::verify_system_password_async;
 use notes_desktop::shortcuts::HotkeyStatus;
 
 use crate::appearance::{apply_note_style, build_appearance_popover, show_preferences_dialog};
-use crate::dialogs::{show_add_tag_dialog, show_empty_trash_dialog, show_new_folder_dialog};
+use crate::dialogs::{
+    show_add_tag_dialog, show_delete_folder_dialog, show_empty_trash_dialog,
+    show_new_folder_dialog,
+};
 use crate::formatting_bar::{
     attach_editor_shortcuts, build_formatting_bar, load_shortcut_config, matches_shortcut,
 };
@@ -1777,6 +1780,59 @@ fn refresh_folders(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
             });
         }
         row.add_suffix(&lock_folder_btn);
+
+        let delete_folder_btn = gtk4::Button::builder()
+            .icon_name("user-trash-symbolic")
+            .tooltip_text("Delete Folder")
+            .css_classes(["flat"])
+            .valign(gtk4::Align::Center)
+            .build();
+        {
+            let state_d = state.clone();
+            let w_d = w.clone();
+            let fid = folder.id;
+            let fname = folder.name.clone();
+            let is_locked = folder.is_locked;
+            delete_folder_btn.connect_clicked(move |_| {
+                let state_c = state_d.clone();
+                let w_c = w_d.clone();
+                let win = w_d.window.clone();
+                let perform_delete = move |state_x: Rc<RefCell<HubState>>, w_x: HubWidgets| {
+                    let (db, was_viewing_deleted) = {
+                        let mut s = state_x.borrow_mut();
+                        s.unlocked_folders.remove(&fid);
+                        let viewing = matches!(s.filter, NoteFilter::Folder(id) if id == fid);
+                        (s.db.clone(), viewing)
+                    };
+                    if db.delete_folder(fid).is_ok() {
+                        refresh_folders(&state_x, &w_x);
+                        if was_viewing_deleted {
+                            if let Some(first) = w_x.sidebar_list.row_at_index(0) {
+                                w_x.sidebar_list.select_row(Some(&first));
+                            } else {
+                                switch_section_filter(&state_x, &w_x, NoteFilter::All);
+                            }
+                        } else {
+                            refresh_notes_list(&state_x, &w_x);
+                        }
+                    }
+                };
+                show_delete_folder_dialog(&win, &fname, move || {
+                    if is_locked {
+                        let s_auth = state_c.clone();
+                        let w_auth = w_c.clone();
+                        verify_system_password_async(move |res| {
+                            if res.is_ok() {
+                                perform_delete(s_auth.clone(), w_auth.clone());
+                            }
+                        });
+                    } else {
+                        perform_delete(state_c.clone(), w_c.clone());
+                    }
+                });
+            });
+        }
+        row.add_suffix(&delete_folder_btn);
         w.folders_list.append(&row);
     }
 }
