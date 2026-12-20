@@ -199,12 +199,13 @@ pub fn build_formatting_bar(
     bar
 }
 
-/// Attaches editor keyboard shortcuts (`Ctrl+B/I/U`, `Ctrl+Shift+X/C`, `Tab`/`Shift+Tab`).
+/// Attaches editor keyboard shortcuts (`Ctrl+B/I/U/X/Y`, `Ctrl+Shift+X/C/Arrows`, `Tab`/`Shift+Tab`).
 pub fn attach_editor_shortcuts(
     text_view: &gtk4::TextView,
     on_checklist_toggled: Rc<dyn Fn()>,
 ) {
     let ctrl = gtk4::EventControllerKey::new();
+    ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
     let tv = text_view.clone();
 
     ctrl.connect_key_pressed(move |_, key, _, mods| {
@@ -219,6 +220,17 @@ pub fn attach_editor_shortcuts(
                 }
                 gdk::Key::C | gdk::Key::c => {
                     insert_checklist_at_cursor(&tv, on_checklist_toggled.clone());
+                    return glib::Propagation::Stop;
+                }
+                gdk::Key::Left
+                | gdk::Key::KP_Left
+                | gdk::Key::Right
+                | gdk::Key::KP_Right
+                | gdk::Key::Up
+                | gdk::Key::KP_Up
+                | gdk::Key::Down
+                | gdk::Key::KP_Down => {
+                    extend_selection_by_key(&tv, key);
                     return glib::Propagation::Stop;
                 }
                 _ => {}
@@ -237,18 +249,80 @@ pub fn attach_editor_shortcuts(
                     toggle_inline_tag(&tv.buffer(), TAG_UNDERLINE);
                     return glib::Propagation::Stop;
                 }
+                gdk::Key::x | gdk::Key::X => {
+                    if tv.is_editable() {
+                        tv.emit_cut_clipboard();
+                        return glib::Propagation::Stop;
+                    }
+                }
+                gdk::Key::y | gdk::Key::Y => {
+                    if tv.is_editable() {
+                        let buf = tv.buffer();
+                        if buf.can_redo() {
+                            buf.redo();
+                        }
+                        return glib::Propagation::Stop;
+                    }
+                }
                 _ => {}
             }
+        } else if key == gdk::Key::ISO_Left_Tab || (has_shift && key == gdk::Key::Tab) {
+            if tv.is_editable() {
+                adjust_indent(&tv.buffer(), -1);
+                return glib::Propagation::Stop;
+            }
         } else if key == gdk::Key::Tab {
-            adjust_indent(&tv.buffer(), 1);
-            return glib::Propagation::Stop;
-        } else if key == gdk::Key::ISO_Left_Tab {
-            adjust_indent(&tv.buffer(), -1);
-            return glib::Propagation::Stop;
+            if tv.is_editable() {
+                adjust_indent(&tv.buffer(), 1);
+                return glib::Propagation::Stop;
+            }
         }
 
         glib::Propagation::Proceed
     });
 
     text_view.add_controller(ctrl);
+}
+
+fn extend_selection_by_key(tv: &gtk4::TextView, key: gdk::Key) {
+    let buf = tv.buffer();
+    let insert_mark = buf.get_insert();
+    let mut iter = buf.iter_at_mark(&insert_mark);
+
+    match key {
+        gdk::Key::Left | gdk::Key::KP_Left => {
+            iter.backward_word_start();
+        }
+        gdk::Key::Right | gdk::Key::KP_Right => {
+            iter.forward_word_end();
+        }
+        gdk::Key::Up | gdk::Key::KP_Up => {
+            let line_offset = iter.line_offset();
+            if iter.backward_line() {
+                let mut line_end = iter;
+                if !line_end.ends_line() {
+                    line_end.forward_to_line_end();
+                }
+                iter.set_line_offset(line_offset.min(line_end.line_offset()));
+            } else {
+                iter = buf.start_iter();
+            }
+        }
+        gdk::Key::Down | gdk::Key::KP_Down => {
+            let line_offset = iter.line_offset();
+            if iter.forward_line() {
+                let mut line_end = iter;
+                if !line_end.ends_line() {
+                    line_end.forward_to_line_end();
+                }
+                iter.set_line_offset(line_offset.min(line_end.line_offset()));
+            } else {
+                iter = buf.end_iter();
+            }
+        }
+        _ => return,
+    }
+
+    buf.move_mark(&insert_mark, &iter);
+    tv.scroll_mark_onscreen(&insert_mark);
 }
