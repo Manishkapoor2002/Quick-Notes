@@ -296,6 +296,13 @@ pub fn load_rich_doc(
                 prefix_chars = char_len(&prefix) as i32;
                 buf.insert(&mut iter, &prefix);
             }
+            BlockType::Image => {
+                if let Some(path) = &block.media_path {
+                    let mut iter = buf.end_iter();
+                    attach_image_widget(text_view, &buf, &mut iter, path);
+                    prefix_chars = 1;
+                }
+            }
             _ => {}
         }
 
@@ -391,16 +398,23 @@ pub fn extract_rich_doc(buf: &gtk4::TextBuffer) -> RichDoc {
         let mut checked = None;
         let mut prefix_chars = 0i32;
 
+        let mut media_path = None;
         if let Some(anchor) = line_start.child_anchor() {
-            block_type = BlockType::Checklist;
-            let is_checked = anchor
-                .widgets()
-                .first()
-                .and_then(|w| w.downcast_ref::<gtk4::CheckButton>())
-                .map(|c| c.is_active())
-                .unwrap_or(false);
-            checked = Some(is_checked);
-            prefix_chars = 1;
+            if let Some(widget) = anchor.widgets().first() {
+                if let Some(path) = widget.widget_name().strip_prefix("media:") {
+                    block_type = BlockType::Image;
+                    media_path = Some(path.to_string());
+                    prefix_chars = 1;
+                } else {
+                    block_type = BlockType::Checklist;
+                    let is_checked = widget
+                        .downcast_ref::<gtk4::CheckButton>()
+                        .map(|c| c.is_active())
+                        .unwrap_or(false);
+                    checked = Some(is_checked);
+                    prefix_chars = 1;
+                }
+            }
         } else {
             let raw_line = buf.text(&line_start, &line_end, false).to_string();
             if raw_line.starts_with("• ") {
@@ -458,6 +472,8 @@ pub fn extract_rich_doc(buf: &gtk4::TextBuffer) -> RichDoc {
             indent,
             text,
             spans,
+            media_path,
+            table: None,
         });
     }
 
@@ -643,6 +659,39 @@ fn remove_checklist_from_line(buf: &gtk4::TextBuffer, line: i32) {
         after_anchor.forward_char();
         buf.delete(&mut line_start, &mut after_anchor);
     }
+}
+
+/// Inserts an image widget at the cursor on its own line.
+pub fn insert_image_at_cursor(text_view: &gtk4::TextView, path: &std::path::Path) {
+    let buf = text_view.buffer();
+    let path_str = path.to_string_lossy().to_string();
+    buf.begin_user_action();
+    let mark = buf.get_insert();
+    let mut iter = buf.iter_at_mark(&mark);
+    if !iter.starts_line() {
+        buf.insert(&mut iter, "\n");
+    }
+    attach_image_widget(text_view, &buf, &mut iter, &path_str);
+    buf.insert(&mut iter, "\n");
+    buf.end_user_action();
+}
+
+fn attach_image_widget(
+    text_view: &gtk4::TextView,
+    buf: &gtk4::TextBuffer,
+    iter: &mut gtk4::TextIter,
+    path: &str,
+) {
+    let anchor = buf.create_child_anchor(iter);
+    let pic = gtk4::Picture::for_filename(path);
+    pic.set_can_shrink(true);
+    pic.set_content_fit(gtk4::ContentFit::Contain);
+    pic.set_size_request(340, 200);
+    pic.set_margin_top(6);
+    pic.set_margin_bottom(6);
+    pic.set_widget_name(&format!("media:{path}"));
+    pic.set_tooltip_text(Some(path));
+    text_view.add_child_at_anchor(&pic, &anchor);
 }
 
 /// Inserts or removes interactive checklist items across the current line or all selected lines.
@@ -906,6 +955,7 @@ mod tests {
                     indent: 0,
                     text: "Heading 🚀".into(),
                     spans: vec![],
+                    ..Default::default()
                 },
                 Block {
                     block_type: BlockType::Paragraph,
@@ -921,6 +971,7 @@ mod tests {
                         bg: Some("#FEF08A".into()),
                         link: None,
                     }],
+                    ..Default::default()
                 },
             ],
         };

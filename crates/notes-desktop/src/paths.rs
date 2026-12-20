@@ -10,6 +10,11 @@ pub fn data_dir() -> PathBuf {
     base.join("quicknotes")
 }
 
+/// Returns `$XDG_DATA_HOME/quicknotes/media` for private note images and screenshots.
+pub fn media_dir() -> PathBuf {
+    data_dir().join("media")
+}
+
 /// Returns `$XDG_CONFIG_HOME/quicknotes` (falling back to `$HOME/.config/quicknotes`).
 pub fn config_dir() -> PathBuf {
     let base = env::var_os("XDG_CONFIG_HOME")

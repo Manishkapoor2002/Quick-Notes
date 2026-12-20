@@ -14,15 +14,64 @@ pub struct RichDoc {
 }
 
 /// Structural block kind within a `RichDoc`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BlockType {
+    #[default]
     Paragraph,
     Heading,
     Checklist,
     Bullet,
     Ordered,
     Code,
+    Image,
+    Table,
+}
+
+/// Horizontal text alignment for a table cell.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CellAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+/// Single cell inside a `TableData` block.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct TableCell {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fg: Option<String>,
+    #[serde(default)]
+    pub bold: bool,
+    #[serde(default)]
+    pub italic: bool,
+    #[serde(default)]
+    pub align: CellAlign,
+    #[serde(default = "default_span_one")]
+    pub rowspan: u16,
+    #[serde(default = "default_span_one")]
+    pub colspan: u16,
+    #[serde(default)]
+    pub merged_hidden: bool,
+}
+
+fn default_span_one() -> u16 {
+    1
+}
+
+/// Embedded spreadsheet-like table stored inside a `BlockType::Table` block.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct TableData {
+    pub rows: Vec<Vec<TableCell>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub col_widths: Vec<i32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub row_heights: Vec<i32>,
 }
 
 /// Inline formatting mark applied to a character-offset `Span`.
@@ -55,7 +104,7 @@ pub struct Span {
 }
 
 /// A single paragraph/heading/list/checklist/code block inside a `RichDoc`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Block {
     #[serde(rename = "type")]
     pub block_type: BlockType,
@@ -68,6 +117,10 @@ pub struct Block {
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spans: Vec<Span>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<TableData>,
 }
 
 impl Block {
@@ -75,11 +128,8 @@ impl Block {
     pub fn paragraph(text: impl Into<String>) -> Self {
         Self {
             block_type: BlockType::Paragraph,
-            level: None,
-            checked: None,
-            indent: 0,
             text: text.into(),
-            spans: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -87,11 +137,44 @@ impl Block {
     pub fn checklist(text: impl Into<String>, checked: bool) -> Self {
         Self {
             block_type: BlockType::Checklist,
-            level: None,
             checked: Some(checked),
-            indent: 0,
             text: text.into(),
-            spans: Vec::new(),
+            ..Default::default()
+        }
+    }
+
+    /// Creates an embedded image block pointing to a private media file.
+    pub fn image(path: impl Into<String>) -> Self {
+        Self {
+            block_type: BlockType::Image,
+            media_path: Some(path.into()),
+            ..Default::default()
+        }
+    }
+
+    /// Creates a table block with `rows x cols` empty cells.
+    pub fn table(rows: usize, cols: usize) -> Self {
+        let r = rows.max(1);
+        let c = cols.max(1);
+        let grid = (0..r)
+            .map(|_| {
+                (0..c)
+                    .map(|_| TableCell {
+                        rowspan: 1,
+                        colspan: 1,
+                        ..Default::default()
+                    })
+                    .collect()
+            })
+            .collect();
+        Self {
+            block_type: BlockType::Table,
+            table: Some(TableData {
+                rows: grid,
+                col_widths: vec![120; c],
+                row_heights: vec![34; r],
+            }),
+            ..Default::default()
         }
     }
 }
