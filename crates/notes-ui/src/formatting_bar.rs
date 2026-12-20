@@ -7,10 +7,12 @@ use gtk4::prelude::*;
 use notes_core::ShortcutConfig;
 use notes_db::DbHandle;
 
+use crate::dialogs::show_insert_link_dialog;
 use crate::rich_codec::{
     TAG_BOLD, TAG_CODE, TAG_ITALIC, TAG_STRIKETHROUGH, TAG_UNDERLINE, adjust_indent,
-    clear_selection_formatting, get_or_create_color_tag, handle_editor_enter,
-    insert_checklist_at_cursor, set_current_line_heading, toggle_inline_tag, toggle_list_prefix,
+    clear_selection_fg_color, clear_selection_formatting, get_or_create_color_tag,
+    handle_editor_enter, insert_checklist_at_cursor, insert_or_apply_hyperlink,
+    set_current_line_heading, toggle_inline_tag, toggle_list_prefix,
 };
 
 /// Builds the compact rich-text formatting toolbar for a `GtkTextView`.
@@ -172,6 +174,100 @@ pub fn build_formatting_bar(
         .build();
     bar.append(&hl_btn);
 
+    // Font color quick-picker (supports multiple font colors in the same note)
+    let fg_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+    let fg_pop = gtk4::Popover::builder().child(&fg_box).build();
+    let fg_reset_btn = gtk4::Button::builder()
+        .label("Default")
+        .tooltip_text("Reset font color to default")
+        .css_classes(["flat"])
+        .build();
+    {
+        let tv = text_view.clone();
+        let pop = fg_pop.clone();
+        fg_reset_btn.connect_clicked(move |_| {
+            clear_selection_fg_color(&tv.buffer());
+            pop.popdown();
+            tv.grab_focus();
+        });
+    }
+    fg_box.append(&fg_reset_btn);
+    for (name, hex) in [
+        ("Red", "#DC2626"),
+        ("Orange", "#EA580C"),
+        ("Green", "#16A34A"),
+        ("Blue", "#2563EB"),
+        ("Purple", "#9333EA"),
+        ("Gray", "#64748B"),
+    ] {
+        let b = gtk4::Button::builder()
+            .label(name)
+            .tooltip_text(format!("Set font color to {name}"))
+            .css_classes(["flat"])
+            .build();
+        let tv = text_view.clone();
+        let pop = fg_pop.clone();
+        b.connect_clicked(move |_| {
+            let buf = tv.buffer();
+            if let Some((start, end)) = buf.selection_bounds() {
+                clear_selection_fg_color(&buf);
+                if let Some(tag) = get_or_create_color_tag(&buf.tag_table(), true, hex) {
+                    buf.apply_tag(&tag, &start, &end);
+                }
+            }
+            pop.popdown();
+            tv.grab_focus();
+        });
+        fg_box.append(&b);
+    }
+    let fg_btn = gtk4::MenuButton::builder()
+        .icon_name("color-select-symbolic")
+        .tooltip_text("Font Color (Multiple colors per note)")
+        .popover(&fg_pop)
+        .css_classes(["flat"])
+        .build();
+    bar.append(&fg_btn);
+
+    // Hyperlink button (Ctrl+K)
+    let link_btn = gtk4::Button::builder()
+        .icon_name("insert-link-symbolic")
+        .tooltip_text("Insert Hyperlink (Ctrl+K)")
+        .css_classes(["flat"])
+        .build();
+    {
+        let tv = text_view.clone();
+        link_btn.connect_clicked(move |_| {
+            let buf = tv.buffer();
+            let has_sel = buf.selection_bounds().is_some();
+            let tv_c = tv.clone();
+            show_insert_link_dialog(&tv, has_sel, move |label, url| {
+                insert_or_apply_hyperlink(&tv_c.buffer(), &label, &url);
+                tv_c.grab_focus();
+            });
+        });
+    }
+    bar.append(&link_btn);
+
+    // Text Wrapping toggle
+    let wrap_btn = gtk4::ToggleButton::builder()
+        .icon_name("view-wrapped-symbolic")
+        .tooltip_text("Toggle Text Wrapping")
+        .active(text_view.wrap_mode() != gtk4::WrapMode::None)
+        .css_classes(["flat"])
+        .build();
+    {
+        let tv = text_view.clone();
+        wrap_btn.connect_toggled(move |btn| {
+            tv.set_wrap_mode(if btn.is_active() {
+                gtk4::WrapMode::WordChar
+            } else {
+                gtk4::WrapMode::None
+            });
+            tv.grab_focus();
+        });
+    }
+    bar.append(&wrap_btn);
+
     // Clear formatting
     let clear_btn = gtk4::Button::builder()
         .icon_name("edit-clear-symbolic")
@@ -274,6 +370,17 @@ pub fn attach_editor_shortcuts(
         if matches_shortcut(key, mods, &cfg.underline) {
             toggle_inline_tag(&tv.buffer(), TAG_UNDERLINE);
             return glib::Propagation::Stop;
+        }
+        if matches_shortcut(key, mods, &cfg.hyperlink) {
+            if tv.is_editable() {
+                let has_sel = tv.buffer().selection_bounds().is_some();
+                let tv_c = tv.clone();
+                show_insert_link_dialog(&tv, has_sel, move |label, url| {
+                    insert_or_apply_hyperlink(&tv_c.buffer(), &label, &url);
+                    tv_c.grab_focus();
+                });
+                return glib::Propagation::Stop;
+            }
         }
         if matches_shortcut(key, mods, &cfg.cut) {
             if tv.is_editable() {

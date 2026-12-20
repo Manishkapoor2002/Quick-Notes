@@ -165,6 +165,7 @@ pub struct ShortcutConfig {
     pub numbered_list: String,
     pub cut: String,
     pub redo: String,
+    pub hyperlink: String,
 }
 
 impl Default for ShortcutConfig {
@@ -181,6 +182,7 @@ impl Default for ShortcutConfig {
             numbered_list: "<Ctrl><Shift>o".into(),
             cut: "<Ctrl>x".into(),
             redo: "<Ctrl>y".into(),
+            hyperlink: "<Ctrl>k".into(),
         }
     }
 }

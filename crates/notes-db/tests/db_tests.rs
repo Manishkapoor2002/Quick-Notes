@@ -216,6 +216,7 @@ fn wal_dirty_restore_recovers_exact_state_and_fts() {
                         marks: vec![Mark::Bold],
                         fg: None,
                         bg: None,
+                        link: None,
                     }],
                 }],
             },

@@ -474,6 +474,7 @@ fn build_shortcuts_preferences_page(
         ("Numbered List", |c| &mut c.numbered_list),
         ("Cut", |c| &mut c.cut),
         ("Redo", |c| &mut c.redo),
+        ("Hyperlink", |c| &mut c.hyperlink),
     ];
 
     for (title, accessor) in &fields {
@@ -523,6 +524,7 @@ fn build_shortcuts_preferences_page(
                 defaults.numbered_list,
                 defaults.cut,
                 defaults.redo,
+                defaults.hyperlink,
             ];
             for (row, val) in entries_c.borrow().iter().zip(default_vals.iter()) {
                 row.set_text(val);

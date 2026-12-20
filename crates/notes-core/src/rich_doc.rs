@@ -50,6 +50,8 @@ pub struct Span {
     pub fg: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bg: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 /// A single paragraph/heading/list/checklist/code block inside a `RichDoc`.

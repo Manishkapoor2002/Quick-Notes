@@ -25,7 +25,9 @@ use crate::dialogs::{
 use crate::formatting_bar::{
     attach_editor_shortcuts, build_formatting_bar, load_shortcut_config, matches_shortcut,
 };
-use crate::rich_codec::{create_tag_table, extract_rich_doc, load_rich_doc};
+use crate::rich_codec::{
+    attach_link_click_handler, create_tag_table, extract_rich_doc, load_rich_doc,
+};
 use crate::sticky::StickyManager;
 use crate::sync_bus::{SyncBus, SyncEvent};
 
@@ -192,6 +194,10 @@ pub fn build_main_hub(
         .show_start_title_buttons(false)
         .show_end_title_buttons(false)
         .build();
+    let sidebar_toggle_btn = gtk4::Button::builder()
+        .icon_name("sidebar-show-symbolic")
+        .tooltip_text("Toggle Navigation Sidebar (F9)")
+        .build();
     let new_note_btn = gtk4::Button::builder()
         .icon_name("list-add-symbolic")
         .tooltip_text("New Note (Ctrl+N)")
@@ -250,6 +256,7 @@ pub fn build_main_hub(
         .css_classes(["destructive-action"])
         .visible(false)
         .build();
+    list_header.pack_start(&sidebar_toggle_btn);
     list_header.pack_start(&new_note_btn);
     list_header.pack_end(&prefs_btn);
     list_header.pack_end(&export_menu_btn);
@@ -434,6 +441,32 @@ pub fn build_main_hub(
         .build();
 
     window.set_content(Some(&split_view));
+    {
+        let sv = split_view.clone();
+        sidebar_toggle_btn.connect_clicked(move |_| {
+            let next_collapsed = !sv.is_collapsed();
+            sv.set_collapsed(next_collapsed);
+            if next_collapsed {
+                sv.set_show_content(true);
+            }
+        });
+    }
+    {
+        let sv = split_view.clone();
+        let f9_ctrl = gtk4::EventControllerKey::new();
+        f9_ctrl.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::F9 {
+                let next_collapsed = !sv.is_collapsed();
+                sv.set_collapsed(next_collapsed);
+                if next_collapsed {
+                    sv.set_show_content(true);
+                }
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        window.add_controller(f9_ctrl);
+    }
 
     let hub_source_id = bus.next_source_id();
     let shortcuts = Rc::new(RefCell::new(load_shortcut_config(&db)));
@@ -506,6 +539,7 @@ pub fn build_main_hub(
     editor_vbox.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
     editor_vbox.append(&fmt_bar);
     attach_editor_shortcuts(&text_view, on_checklist_toggled, shortcuts);
+    attach_link_click_handler(&text_view);
 
     // Note Appearance Popover
     {
