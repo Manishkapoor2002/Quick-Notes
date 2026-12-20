@@ -189,8 +189,12 @@ pub fn build_main_hub(
         .css_classes(["suggested-action"])
         .build();
     let theme_btn = gtk4::Button::builder()
-        .icon_name("weather-clear-night-symbolic")
-        .tooltip_text("Cycle Theme (System / Light / Dark)")
+        .icon_name(if adw::StyleManager::default().is_dark() {
+            "weather-clear-symbolic"
+        } else {
+            "weather-clear-night-symbolic"
+        })
+        .tooltip_text("Toggle Light / Dark Theme")
         .build();
     let prefs_btn = gtk4::Button::builder()
         .icon_name("emblem-system-symbolic")
@@ -911,21 +915,31 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         });
     }
 
-    // Theme cycler & Preferences
+    // Theme toggle (single-click Light <-> Dark) & Preferences
     {
         let state = state.clone();
-        w.theme_btn.connect_clicked(move |_| {
+        w.theme_btn.connect_clicked(move |btn| {
             let mgr = adw::StyleManager::default();
-            let (next_scheme, next_theme) = match mgr.color_scheme() {
-                adw::ColorScheme::Default | adw::ColorScheme::PreferLight => {
-                    (adw::ColorScheme::ForceLight, AppTheme::Light)
-                }
-                adw::ColorScheme::ForceLight => (adw::ColorScheme::ForceDark, AppTheme::Dark),
-                _ => (adw::ColorScheme::Default, AppTheme::System),
+            let (next_scheme, next_theme, next_icon) = if mgr.is_dark() {
+                (
+                    adw::ColorScheme::ForceLight,
+                    AppTheme::Light,
+                    "weather-clear-night-symbolic",
+                )
+            } else {
+                (
+                    adw::ColorScheme::ForceDark,
+                    AppTheme::Dark,
+                    "weather-clear-symbolic",
+                )
             };
             mgr.set_color_scheme(next_scheme);
+            btn.set_icon_name(next_icon);
             let db = state.borrow().db.clone();
-            let _ = db.set_setting("app_theme", serde_json::to_string(&next_theme).unwrap_or_default());
+            let _ = db.set_setting(
+                "app_theme",
+                serde_json::to_string(&next_theme).unwrap_or_default(),
+            );
         });
     }
     {
