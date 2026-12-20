@@ -41,7 +41,6 @@ enum EditorMode {
     Rich,
     MarkdownRaw,
     MarkdownSplit,
-    MarkdownPreview,
 }
 
 struct NoteRowItem {
@@ -122,7 +121,6 @@ struct HubWidgets {
     rich_mode_btn: gtk4::ToggleButton,
     md_raw_btn: gtk4::ToggleButton,
     md_split_btn: gtk4::ToggleButton,
-    md_preview_btn: gtk4::ToggleButton,
     find_bar: FindBar,
     tags_wrap: gtk4::Box,
     theme_btn: gtk4::Button,
@@ -400,11 +398,6 @@ pub fn build_main_hub(
         .tooltip_text("Side-by-Side Markdown + Live Preview")
         .build();
     md_split_btn.set_group(Some(&rich_mode_btn));
-    let md_preview_btn = gtk4::ToggleButton::builder()
-        .label("Preview")
-        .tooltip_text("Rendered Markdown Preview Mode")
-        .build();
-    md_preview_btn.set_group(Some(&rich_mode_btn));
 
     let mode_pill = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
@@ -413,7 +406,6 @@ pub fn build_main_hub(
     mode_pill.append(&rich_mode_btn);
     mode_pill.append(&md_raw_btn);
     mode_pill.append(&md_split_btn);
-    mode_pill.append(&md_preview_btn);
 
     editor_header.pack_start(&pin_btn);
     editor_header.pack_start(&lock_btn);
@@ -656,7 +648,6 @@ pub fn build_main_hub(
         rich_mode_btn,
         md_raw_btn,
         md_split_btn,
-        md_preview_btn,
         find_bar,
         tags_wrap,
         theme_btn,
@@ -1628,7 +1619,7 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         w.window.add_controller(key_ctrl);
     }
 
-    // Markdown Rich / MD / Split / Preview mode toggles
+    // Markdown Rich / MD / Split mode toggles
     {
         let state = state.clone();
         let wc = w.clone();
@@ -1653,15 +1644,6 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         w.md_split_btn.connect_toggled(move |btn| {
             if !state.borrow().is_loading_note && btn.is_active() {
                 switch_editor_mode(&state, &wc, EditorMode::MarkdownSplit);
-            }
-        });
-    }
-    {
-        let state = state.clone();
-        let wc = w.clone();
-        w.md_preview_btn.connect_toggled(move |btn| {
-            if !state.borrow().is_loading_note && btn.is_active() {
-                switch_editor_mode(&state, &wc, EditorMode::MarkdownPreview);
             }
         });
     }
@@ -1909,16 +1891,6 @@ fn switch_editor_mode(
             } else {
                 w.preview_scroll.set_visible(false);
             }
-        }
-        EditorMode::MarkdownPreview => {
-            w.text_view.remove_css_class("md-raw-editor");
-            w.preview_scroll.set_visible(false);
-            let s_cb = state.clone();
-            let w_cb = w.clone();
-            load_rich_doc(&w.text_view, &current_doc, Rc::new(move || {
-                schedule_debounced_save(&s_cb, &w_cb);
-            }));
-            w.text_view.set_editable(false);
         }
         EditorMode::Rich => {
             w.text_view.remove_css_class("md-raw-editor");
