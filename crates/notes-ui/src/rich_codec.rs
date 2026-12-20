@@ -477,17 +477,28 @@ pub fn set_current_line_heading(buf: &gtk4::TextBuffer, level: u8) {
     let _ = (&mut start, &mut end);
 }
 
-/// Inserts an interactive checklist item on the current line (or toggles it off).
-pub fn insert_checklist_at_cursor(
+fn selected_line_range(buf: &gtk4::TextBuffer) -> (i32, i32) {
+    if let Some((sel_start, sel_end)) = buf.selection_bounds() {
+        let s_line = sel_start.line();
+        let mut e_line = sel_end.line();
+        if e_line > s_line && sel_end.starts_line() {
+            e_line -= 1;
+        }
+        (s_line, e_line)
+    } else {
+        let mark = buf.get_insert();
+        let line = buf.iter_at_mark(&mark).line();
+        (line, line)
+    }
+}
+
+fn attach_check_button(
     text_view: &gtk4::TextView,
+    buf: &gtk4::TextBuffer,
+    line_start: &mut gtk4::TextIter,
     on_toggled: Rc<dyn Fn()>,
 ) {
-    let buf = text_view.buffer();
-    let (mut line_start, _) = current_line_bounds(&buf);
-    if line_start.child_anchor().is_some() {
-        return;
-    }
-    let anchor = buf.create_child_anchor(&mut line_start);
+    let anchor = buf.create_child_anchor(line_start);
     let check = gtk4::CheckButton::builder()
         .active(false)
         .valign(gtk4::Align::Center)
@@ -508,35 +519,207 @@ pub fn insert_checklist_at_cursor(
     });
 }
 
-/// Toggles a `"• "` bullet or `"1. "` numbered prefix on the current line.
-pub fn toggle_list_prefix(buf: &gtk4::TextBuffer, ordered: bool) {
-    let (mut start, end) = current_line_bounds(buf);
-    let text = buf.text(&start, &end, false).to_string();
-    if text.starts_with("• ") {
-        let mut prefix_end = start;
-        prefix_end.forward_chars(2);
-        buf.delete(&mut start, &mut prefix_end);
+fn remove_checklist_from_line(buf: &gtk4::TextBuffer, line: i32) {
+    let Some(mut line_start) = buf.iter_at_line(line) else {
         return;
+    };
+    let mut line_end = line_start;
+    if !line_end.ends_line() {
+        line_end.forward_to_line_end();
     }
-    let prefix = if ordered { "1. " } else { "• " };
-    buf.insert(&mut start, prefix);
+    buf.remove_tag_by_name(TAG_CHECKED_DIM, &line_start, &line_end);
+    if line_start.child_anchor().is_some() {
+        let mut after_anchor = line_start;
+        after_anchor.forward_char();
+        buf.delete(&mut line_start, &mut after_anchor);
+    }
+}
+
+/// Inserts or removes interactive checklist items across the current line or all selected lines.
+pub fn insert_checklist_at_cursor(
+    text_view: &gtk4::TextView,
+    on_toggled: Rc<dyn Fn()>,
+) {
+    let buf = text_view.buffer();
+    let (start_line, end_line) = selected_line_range(&buf);
+    let all_checked = (start_line..=end_line).all(|line| {
+        buf.iter_at_line(line)
+            .is_some_and(|it| it.child_anchor().is_some())
+    });
+
+    buf.begin_user_action();
+    if all_checked {
+        for line in start_line..=end_line {
+            remove_checklist_from_line(&buf, line);
+        }
+    } else {
+        for line in start_line..=end_line {
+            let Some(mut line_start) = buf.iter_at_line(line) else {
+                continue;
+            };
+            if line_start.child_anchor().is_none() {
+                attach_check_button(text_view, &buf, &mut line_start, on_toggled.clone());
+            }
+        }
+    }
+    buf.end_user_action();
+    on_toggled();
+}
+
+fn detect_ordered_prefix(text: &str) -> Option<(usize, u32)> {
+    let dot_pos = text.find(". ")?;
+    if dot_pos == 0 {
+        return None;
+    }
+    let num_str = &text[..dot_pos];
+    if !num_str.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let num = num_str.parse::<u32>().ok()?;
+    Some((dot_pos + 2, num))
+}
+
+/// Toggles `"• "` bullet or `"1. "`/`"2. "` numbered prefixes across the current line or selection.
+pub fn toggle_list_prefix(buf: &gtk4::TextBuffer, ordered: bool) {
+    let (start_line, end_line) = selected_line_range(buf);
+    let all_match_target = (start_line..=end_line).all(|line| {
+        let Some(start) = buf.iter_at_line(line) else {
+            return false;
+        };
+        let mut end = start;
+        if !end.ends_line() {
+            end.forward_to_line_end();
+        }
+        let text = buf.text(&start, &end, false);
+        if ordered {
+            detect_ordered_prefix(&text).is_some()
+        } else {
+            text.starts_with("• ")
+        }
+    });
+
+    buf.begin_user_action();
+    for (idx, line) in (start_line..=end_line).enumerate() {
+        let Some(mut start) = buf.iter_at_line(line) else {
+            continue;
+        };
+        let mut end = start;
+        if !end.ends_line() {
+            end.forward_to_line_end();
+        }
+        let text = buf.text(&start, &end, false).to_string();
+
+        // Strip existing bullet or ordered prefix if present
+        if text.starts_with("• ") {
+            let mut prefix_end = start;
+            prefix_end.forward_chars(2);
+            buf.delete(&mut start, &mut prefix_end);
+        } else if let Some((char_len, _)) = detect_ordered_prefix(&text) {
+            let mut prefix_end = start;
+            prefix_end.forward_chars(char_len as i32);
+            buf.delete(&mut start, &mut prefix_end);
+        }
+
+        if !all_match_target {
+            if let Some(mut fresh_start) = buf.iter_at_line(line) {
+                let prefix = if ordered {
+                    format!("{}. ", idx + 1)
+                } else {
+                    "• ".to_string()
+                };
+                buf.insert(&mut fresh_start, &prefix);
+            }
+        }
+    }
+    buf.end_user_action();
+}
+
+/// Continues or exits bulleted lists, numbered lists, and checklists when pressing Enter.
+/// Returns `true` if handled (caller should stop propagation).
+pub fn handle_editor_enter(
+    text_view: &gtk4::TextView,
+    on_toggled: Rc<dyn Fn()>,
+) -> bool {
+    let buf = text_view.buffer();
+    if buf.has_selection() {
+        return false;
+    }
+    let mark = buf.get_insert();
+    let cursor = buf.iter_at_mark(&mark);
+    let line = cursor.line();
+    let Some(line_start) = buf.iter_at_line(line) else {
+        return false;
+    };
+    let mut line_end = line_start;
+    if !line_end.ends_line() {
+        line_end.forward_to_line_end();
+    }
+
+    // 1. Checklist continuation / exit
+    if line_start.child_anchor().is_some() {
+        let mut after_anchor = line_start;
+        after_anchor.forward_char();
+        let rest = buf.text(&after_anchor, &line_end, false);
+        buf.begin_user_action();
+        if rest.trim().is_empty() {
+            remove_checklist_from_line(&buf, line);
+        } else {
+            let mut ins = cursor;
+            buf.insert(&mut ins, "\n");
+            let new_line = line + 1;
+            if let Some(mut new_start) = buf.iter_at_line(new_line) {
+                attach_check_button(text_view, &buf, &mut new_start, on_toggled.clone());
+                if let Some(mut after_new_anchor) = buf.iter_at_line(new_line) {
+                    after_new_anchor.forward_char();
+                    buf.place_cursor(&after_new_anchor);
+                }
+            }
+        }
+        buf.end_user_action();
+        on_toggled();
+        return true;
+    }
+
+    let text = buf.text(&line_start, &line_end, false).to_string();
+
+    // 2. Bulleted list continuation / exit
+    if let Some(rest) = text.strip_prefix("• ") {
+        buf.begin_user_action();
+        if rest.trim().is_empty() {
+            let mut ls = line_start;
+            let mut le = line_end;
+            buf.delete(&mut ls, &mut le);
+        } else {
+            let mut ins = cursor;
+            buf.insert(&mut ins, "\n• ");
+        }
+        buf.end_user_action();
+        return true;
+    }
+
+    // 3. Numbered list continuation / exit
+    if let Some((prefix_len, num)) = detect_ordered_prefix(&text) {
+        let rest = &text[prefix_len..];
+        buf.begin_user_action();
+        if rest.trim().is_empty() {
+            let mut ls = line_start;
+            let mut le = line_end;
+            buf.delete(&mut ls, &mut le);
+        } else {
+            let mut ins = cursor;
+            buf.insert(&mut ins, &format!("\n{}. ", num + 1));
+        }
+        buf.end_user_action();
+        return true;
+    }
+
+    false
 }
 
 /// Adjusts indentation by 4 spaces across the current line or all selected lines
 /// (works on empty lines as well as multi-line selections).
 pub fn adjust_indent(buf: &gtk4::TextBuffer, delta: i8) {
-    let (start_line, end_line) = if let Some((sel_start, sel_end)) = buf.selection_bounds() {
-        let s_line = sel_start.line();
-        let mut e_line = sel_end.line();
-        if e_line > s_line && sel_end.starts_line() {
-            e_line -= 1;
-        }
-        (s_line, e_line)
-    } else {
-        let mark = buf.get_insert();
-        let line = buf.iter_at_mark(&mark).line();
-        (line, line)
-    };
+    let (start_line, end_line) = selected_line_range(buf);
 
     buf.begin_user_action();
     for line in start_line..=end_line {

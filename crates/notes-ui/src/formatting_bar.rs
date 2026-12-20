@@ -6,8 +6,8 @@ use gtk4::prelude::*;
 
 use crate::rich_codec::{
     TAG_BOLD, TAG_CODE, TAG_ITALIC, TAG_STRIKETHROUGH, TAG_UNDERLINE, adjust_indent,
-    clear_selection_formatting, get_or_create_color_tag, insert_checklist_at_cursor,
-    set_current_line_heading, toggle_inline_tag, toggle_list_prefix,
+    clear_selection_formatting, get_or_create_color_tag, handle_editor_enter,
+    insert_checklist_at_cursor, set_current_line_heading, toggle_inline_tag, toggle_list_prefix,
 };
 
 /// Builds the compact rich-text formatting toolbar for a `GtkTextView`.
@@ -274,6 +274,14 @@ pub fn attach_editor_shortcuts(
         } else if key == gdk::Key::Tab {
             if tv.is_editable() {
                 adjust_indent(&tv.buffer(), 1);
+                return glib::Propagation::Stop;
+            }
+        } else if (key == gdk::Key::Return || key == gdk::Key::KP_Enter)
+            && !has_ctrl
+            && !has_shift
+            && tv.is_editable()
+        {
+            if handle_editor_enter(&tv, on_checklist_toggled.clone()) {
                 return glib::Propagation::Stop;
             }
         }
