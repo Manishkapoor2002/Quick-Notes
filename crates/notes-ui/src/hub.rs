@@ -26,6 +26,7 @@ use crate::find_bar::{FindBar, build_find_bar};
 use crate::formatting_bar::{
     attach_editor_shortcuts, build_formatting_bar, load_shortcut_config, matches_shortcut,
 };
+use crate::history_ui::show_note_history_dialog;
 use crate::pdf_export::export_note_to_pdf;
 use crate::rich_codec::{
     attach_link_click_handler, create_tag_table, extract_rich_doc, load_rich_doc,
@@ -99,6 +100,7 @@ struct HubWidgets {
     move_folder_btn: gtk4::MenuButton,
     move_folder_pop_box: gtk4::Box,
     move_folder_pop: gtk4::Popover,
+    history_btn: gtk4::Button,
     appearance_btn: gtk4::MenuButton,
     add_tag_btn: gtk4::Button,
     popout_btn: gtk4::Button,
@@ -339,6 +341,10 @@ pub fn build_main_hub(
         .tooltip_text("Move Note to Folder")
         .popover(&move_folder_pop)
         .build();
+    let history_btn = gtk4::Button::builder()
+        .icon_name("document-open-recent-symbolic")
+        .tooltip_text("Note Version History (Preview, Compare & Restore)")
+        .build();
     let appearance_btn = gtk4::MenuButton::builder()
         .icon_name("color-select-symbolic")
         .tooltip_text("Note Appearance (Color, Font, Spacing)")
@@ -378,6 +384,7 @@ pub fn build_main_hub(
     editor_header.pack_start(&pin_btn);
     editor_header.pack_start(&lock_btn);
     editor_header.pack_start(&move_folder_btn);
+    editor_header.pack_start(&history_btn);
     editor_header.pack_start(&add_tag_btn);
     editor_header.pack_start(&appearance_btn);
     editor_header.pack_start(&popout_btn);
@@ -556,6 +563,7 @@ pub fn build_main_hub(
         move_folder_btn,
         move_folder_pop_box,
         move_folder_pop,
+        history_btn,
         appearance_btn: appearance_btn.clone(),
         add_tag_btn,
         popout_btn,
@@ -1007,6 +1015,41 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                     refresh_note_tags(&state, &wc, note_id);
                 }
             });
+        });
+    }
+
+    // Note Version History dialog
+    {
+        let state = state.clone();
+        let wc = w.clone();
+        let win = w.window.clone();
+        w.history_btn.connect_clicked(move |_| {
+            if is_selected_note_locked(&state) {
+                return;
+            }
+            let (db, note_id) = {
+                let s = state.borrow();
+                (s.db.clone(), s.selected_note_id)
+            };
+            let Some(note_id) = note_id else { return };
+            let locked = db
+                .get_note(note_id)
+                .ok()
+                .flatten()
+                .is_some_and(|n| n.is_locked);
+            let win_gtk: gtk4::Window = win.clone().upcast();
+            let s_res = state.clone();
+            let w_res = wc.clone();
+            show_note_history_dialog(
+                &win_gtk,
+                db,
+                note_id,
+                locked,
+                Rc::new(move || {
+                    refresh_notes_list(&s_res, &w_res);
+                    load_note_into_editor(&s_res, &w_res, note_id);
+                }),
+            );
         });
     }
 
@@ -1622,6 +1665,7 @@ fn load_note_into_editor(state: &Rc<RefCell<HubState>>, w: &HubWidgets, note_id:
     w.popout_btn.set_sensitive(!effectively_locked && !note.is_trashed);
     w.pin_btn.set_sensitive(!effectively_locked);
     w.move_folder_btn.set_sensitive(!effectively_locked && !note.is_trashed);
+    w.history_btn.set_sensitive(!effectively_locked);
     w.add_tag_btn.set_sensitive(!effectively_locked);
     w.appearance_btn.set_sensitive(!effectively_locked);
     w.trash_btn.set_sensitive(!effectively_locked);

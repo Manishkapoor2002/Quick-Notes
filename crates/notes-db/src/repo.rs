@@ -1,6 +1,7 @@
 use chrono::Utc;
 use notes_core::{
-    Folder, NewNote, Note, NoteFilter, NoteStyle, RichDoc, SearchHit, Tag, sanitize_fts5_query,
+    Folder, FolderRevision, NewNote, Note, NoteFilter, NoteRevision, NoteStyle, RichDoc, SearchHit,
+    Tag, sanitize_fts5_query,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -108,6 +109,29 @@ pub fn update_note_content(
     let body_json = doc.to_json()?;
     let plain_text = doc.to_plain_text();
     let now = now_unix_secs();
+
+    let latest: Option<(String, String)> = conn
+        .query_row(
+            "SELECT title, body_json FROM note_revisions WHERE note_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 1",
+            [note_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let changed = latest
+        .as_ref()
+        .is_none_or(|(lt, lb)| lt != title || lb != &body_json);
+    if changed {
+        let summary = if latest.is_none() {
+            "Initial auto-backup"
+        } else {
+            "Auto-saved edit"
+        };
+        conn.execute(
+            "INSERT INTO note_revisions (note_id, title, body_json, plain_text, change_summary, is_manual, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)",
+            params![note_id, title, body_json, plain_text, summary, now],
+        )?;
+    }
 
     conn.execute(
         "UPDATE notes SET title = ?1, body_json = ?2, plain_text = ?3, updated_at = ?4 WHERE id = ?5",
@@ -422,6 +446,7 @@ pub fn rename_folder(conn: &Connection, folder_id: i64, new_name: &str) -> Resul
 }
 
 pub fn delete_folder(conn: &Connection, folder_id: i64) -> Result<(), DbError> {
+    let _ = create_folder_revision(conn, folder_id, "Auto-backup before folder delete", false);
     conn.execute("DELETE FROM folders WHERE id = ?1", [folder_id])?;
     Ok(())
 }
@@ -517,4 +542,293 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<(), DbEr
         params![key, value],
     )?;
     Ok(())
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct FolderSnapshotPayload {
+    name: String,
+    color_hex: Option<String>,
+    is_locked: bool,
+    note_ids: Vec<i64>,
+}
+
+pub fn create_note_revision(
+    conn: &Connection,
+    note_id: i64,
+    summary: &str,
+    is_manual: bool,
+) -> Result<NoteRevision, DbError> {
+    let note = get_note(conn, note_id)?.ok_or(DbError::NotFound(note_id))?;
+    let now = now_unix_secs();
+    conn.execute(
+        "INSERT INTO note_revisions (note_id, title, body_json, plain_text, change_summary, is_manual, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            note.id,
+            note.title,
+            note.body_json,
+            note.plain_text,
+            summary,
+            i64::from(is_manual),
+            now
+        ],
+    )?;
+    let rev_id = conn.last_insert_rowid();
+    Ok(NoteRevision {
+        id: rev_id,
+        note_id: note.id,
+        title: note.title,
+        body_json: note.body_json,
+        plain_text: note.plain_text,
+        change_summary: summary.to_string(),
+        is_manual,
+        created_at: now,
+    })
+}
+
+pub fn list_note_revisions(conn: &Connection, note_id: i64) -> Result<Vec<NoteRevision>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, note_id, title, body_json, plain_text, change_summary, is_manual, created_at
+         FROM note_revisions
+         WHERE note_id = ?1
+         ORDER BY created_at DESC, id DESC
+         LIMIT 100",
+    )?;
+    let rows = stmt.query_map([note_id], |r| {
+        Ok(NoteRevision {
+            id: r.get(0)?,
+            note_id: r.get(1)?,
+            title: r.get(2)?,
+            body_json: r.get(3)?,
+            plain_text: r.get(4)?,
+            change_summary: r.get(5)?,
+            is_manual: r.get::<_, i64>(6)? != 0,
+            created_at: r.get(7)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+pub fn restore_note_revision(conn: &Connection, revision_id: i64) -> Result<Note, DbError> {
+    let rev: NoteRevision = conn
+        .query_row(
+            "SELECT id, note_id, title, body_json, plain_text, change_summary, is_manual, created_at
+             FROM note_revisions WHERE id = ?1",
+            [revision_id],
+            |r| {
+                Ok(NoteRevision {
+                    id: r.get(0)?,
+                    note_id: r.get(1)?,
+                    title: r.get(2)?,
+                    body_json: r.get(3)?,
+                    plain_text: r.get(4)?,
+                    change_summary: r.get(5)?,
+                    is_manual: r.get::<_, i64>(6)? != 0,
+                    created_at: r.get(7)?,
+                })
+            },
+        )
+        .optional()?
+        .ok_or(DbError::NotFound(revision_id))?;
+
+    // Preserve current state non-destructively before restoring
+    let _ = create_note_revision(conn, rev.note_id, "Auto-backup before restore", false);
+
+    let now = now_unix_secs();
+    conn.execute(
+        "UPDATE notes SET title = ?1, body_json = ?2, plain_text = ?3, updated_at = ?4 WHERE id = ?5",
+        params![rev.title, rev.body_json, rev.plain_text, now, rev.note_id],
+    )?;
+    let _ = create_note_revision(
+        conn,
+        rev.note_id,
+        &format!("Restored from version #{revision_id}"),
+        true,
+    );
+    get_note(conn, rev.note_id)?.ok_or(DbError::NotFound(rev.note_id))
+}
+
+pub fn create_folder_revision(
+    conn: &Connection,
+    folder_id: i64,
+    summary: &str,
+    is_manual: bool,
+) -> Result<FolderRevision, DbError> {
+    let folder: Folder = conn
+        .query_row(
+            "SELECT id, name, color_hex, sort_order, is_locked, created_at FROM folders WHERE id = ?1",
+            [folder_id],
+            |r| {
+                Ok(Folder {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    color_hex: r.get(2)?,
+                    sort_order: r.get(3)?,
+                    is_locked: r.get::<_, i64>(4)? != 0,
+                    created_at: r.get(5)?,
+                })
+            },
+        )
+        .optional()?
+        .ok_or(DbError::NotFound(folder_id))?;
+
+    let mut stmt = conn.prepare("SELECT id FROM notes WHERE folder_id = ?1")?;
+    let note_ids: Vec<i64> = stmt
+        .query_map([folder_id], |r| r.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let payload = FolderSnapshotPayload {
+        name: folder.name.clone(),
+        color_hex: folder.color_hex,
+        is_locked: folder.is_locked,
+        note_ids,
+    };
+    let snapshot_json = serde_json::to_string(&payload)
+        .map_err(|e| DbError::Io(std::io::Error::other(e.to_string())))?;
+    let now = now_unix_secs();
+
+    conn.execute(
+        "INSERT INTO folder_revisions (folder_id, name, snapshot_json, change_summary, is_manual, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            folder.id,
+            folder.name,
+            snapshot_json,
+            summary,
+            i64::from(is_manual),
+            now
+        ],
+    )?;
+    let rev_id = conn.last_insert_rowid();
+    Ok(FolderRevision {
+        id: rev_id,
+        folder_id: folder.id,
+        name: folder.name,
+        snapshot_json,
+        change_summary: summary.to_string(),
+        is_manual,
+        created_at: now,
+    })
+}
+
+pub fn list_folder_revisions(
+    conn: &Connection,
+    folder_id: Option<i64>,
+) -> Result<Vec<FolderRevision>, DbError> {
+    let mut out = Vec::new();
+    if let Some(fid) = folder_id {
+        let mut stmt = conn.prepare(
+            "SELECT id, folder_id, name, snapshot_json, change_summary, is_manual, created_at
+             FROM folder_revisions WHERE folder_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 100",
+        )?;
+        let rows = stmt.query_map([fid], |r| {
+            Ok(FolderRevision {
+                id: r.get(0)?,
+                folder_id: r.get(1)?,
+                name: r.get(2)?,
+                snapshot_json: r.get(3)?,
+                change_summary: r.get(4)?,
+                is_manual: r.get::<_, i64>(5)? != 0,
+                created_at: r.get(6)?,
+            })
+        })?;
+        out.extend(rows.collect::<Result<Vec<_>, _>>()?);
+    } else {
+        let mut stmt = conn.prepare(
+            "SELECT id, folder_id, name, snapshot_json, change_summary, is_manual, created_at
+             FROM folder_revisions ORDER BY created_at DESC, id DESC LIMIT 100",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(FolderRevision {
+                id: r.get(0)?,
+                folder_id: r.get(1)?,
+                name: r.get(2)?,
+                snapshot_json: r.get(3)?,
+                change_summary: r.get(4)?,
+                is_manual: r.get::<_, i64>(5)? != 0,
+                created_at: r.get(6)?,
+            })
+        })?;
+        out.extend(rows.collect::<Result<Vec<_>, _>>()?);
+    }
+    Ok(out)
+}
+
+pub fn restore_folder_revision(conn: &Connection, revision_id: i64) -> Result<Folder, DbError> {
+    let rev: FolderRevision = conn
+        .query_row(
+            "SELECT id, folder_id, name, snapshot_json, change_summary, is_manual, created_at
+             FROM folder_revisions WHERE id = ?1",
+            [revision_id],
+            |r| {
+                Ok(FolderRevision {
+                    id: r.get(0)?,
+                    folder_id: r.get(1)?,
+                    name: r.get(2)?,
+                    snapshot_json: r.get(3)?,
+                    change_summary: r.get(4)?,
+                    is_manual: r.get::<_, i64>(5)? != 0,
+                    created_at: r.get(6)?,
+                })
+            },
+        )
+        .optional()?
+        .ok_or(DbError::NotFound(revision_id))?;
+
+    let payload: FolderSnapshotPayload = serde_json::from_str(&rev.snapshot_json)
+        .map_err(|e| DbError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))?;
+
+    let existing_id: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM folders WHERE id = ?1",
+            [rev.folder_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+
+    let target_fid = if let Some(fid) = existing_id {
+        let _ = create_folder_revision(conn, fid, "Auto-backup before folder restore", false);
+        conn.execute(
+            "UPDATE folders SET name = ?1, color_hex = ?2, is_locked = ?3 WHERE id = ?4",
+            params![payload.name, payload.color_hex, i64::from(payload.is_locked), fid],
+        )?;
+        fid
+    } else {
+        let now = now_unix_secs();
+        conn.execute(
+            "INSERT INTO folders (name, color_hex, sort_order, is_locked, created_at) VALUES (?1, ?2, 0, ?3, ?4)",
+            params![payload.name, payload.color_hex, i64::from(payload.is_locked), now],
+        )?;
+        conn.last_insert_rowid()
+    };
+
+    for nid in payload.note_ids {
+        let _ = conn.execute(
+            "UPDATE notes SET folder_id = ?1 WHERE id = ?2",
+            params![target_fid, nid],
+        );
+    }
+
+    let _ = create_folder_revision(
+        conn,
+        target_fid,
+        &format!("Restored from version #{revision_id}"),
+        true,
+    );
+
+    conn.query_row(
+        "SELECT id, name, color_hex, sort_order, is_locked, created_at FROM folders WHERE id = ?1",
+        [target_fid],
+        |r| {
+            Ok(Folder {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                color_hex: r.get(2)?,
+                sort_order: r.get(3)?,
+                is_locked: r.get::<_, i64>(4)? != 0,
+                created_at: r.get(5)?,
+            })
+        },
+    )
+    .map_err(DbError::from)
 }

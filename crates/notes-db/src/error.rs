@@ -16,6 +16,9 @@ pub enum DbError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
+    #[error("record not found: id {0}")]
+    NotFound(i64),
+
     #[error("backup integrity check failed: {0}")]
     IntegrityCheckFailed(String),
 

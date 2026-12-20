@@ -3,7 +3,10 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 
-use notes_core::{BackupPolicy, Folder, NewNote, Note, NoteFilter, NoteStyle, RichDoc, SearchHit, Tag};
+use notes_core::{
+    BackupPolicy, Folder, FolderRevision, NewNote, Note, NoteFilter, NoteRevision, NoteStyle,
+    RichDoc, SearchHit, Tag,
+};
 use rusqlite::Connection;
 
 use crate::backup::{
@@ -152,6 +155,34 @@ enum DbCommand {
     },
     WriteGeneration {
         reply: Reply<u64>,
+    },
+    CreateNoteRevision {
+        note_id: i64,
+        summary: String,
+        is_manual: bool,
+        reply: Reply<NoteRevision>,
+    },
+    ListNoteRevisions {
+        note_id: i64,
+        reply: Reply<Vec<NoteRevision>>,
+    },
+    RestoreNoteRevision {
+        revision_id: i64,
+        reply: Reply<Note>,
+    },
+    CreateFolderRevision {
+        folder_id: i64,
+        summary: String,
+        is_manual: bool,
+        reply: Reply<FolderRevision>,
+    },
+    ListFolderRevisions {
+        folder_id: Option<i64>,
+        reply: Reply<Vec<FolderRevision>>,
+    },
+    RestoreFolderRevision {
+        revision_id: i64,
+        reply: Reply<Folder>,
     },
     Shutdown {
         reply: Reply<()>,
@@ -560,6 +591,62 @@ fn run_actor_loop(
             DbCommand::WriteGeneration { reply } => {
                 let _ = reply.send(Ok(write_generation));
             }
+            DbCommand::CreateNoteRevision {
+                note_id,
+                summary,
+                is_manual,
+                reply,
+            } => {
+                let res = match conn.as_ref() {
+                    Some(c) => repo::create_note_revision(c, note_id, &summary, is_manual)
+                        .inspect(|_| write_generation += 1),
+                    None => Err(DbError::ActorStopped),
+                };
+                let _ = reply.send(res);
+            }
+            DbCommand::ListNoteRevisions { note_id, reply } => {
+                let res = match conn.as_ref() {
+                    Some(c) => repo::list_note_revisions(c, note_id),
+                    None => Err(DbError::ActorStopped),
+                };
+                let _ = reply.send(res);
+            }
+            DbCommand::RestoreNoteRevision { revision_id, reply } => {
+                let res = match conn.as_ref() {
+                    Some(c) => repo::restore_note_revision(c, revision_id)
+                        .inspect(|_| write_generation += 1),
+                    None => Err(DbError::ActorStopped),
+                };
+                let _ = reply.send(res);
+            }
+            DbCommand::CreateFolderRevision {
+                folder_id,
+                summary,
+                is_manual,
+                reply,
+            } => {
+                let res = match conn.as_ref() {
+                    Some(c) => repo::create_folder_revision(c, folder_id, &summary, is_manual)
+                        .inspect(|_| write_generation += 1),
+                    None => Err(DbError::ActorStopped),
+                };
+                let _ = reply.send(res);
+            }
+            DbCommand::ListFolderRevisions { folder_id, reply } => {
+                let res = match conn.as_ref() {
+                    Some(c) => repo::list_folder_revisions(c, folder_id),
+                    None => Err(DbError::ActorStopped),
+                };
+                let _ = reply.send(res);
+            }
+            DbCommand::RestoreFolderRevision { revision_id, reply } => {
+                let res = match conn.as_ref() {
+                    Some(c) => repo::restore_folder_revision(c, revision_id)
+                        .inspect(|_| write_generation += 1),
+                    None => Err(DbError::ActorStopped),
+                };
+                let _ = reply.send(res);
+            }
             DbCommand::Shutdown { reply } => {
                 drop(conn.take());
                 let _ = reply.send(Ok(()));
@@ -854,6 +941,55 @@ impl DbHandle {
 
     pub fn write_generation(&self) -> Result<u64, DbError> {
         self.call(|reply| DbCommand::WriteGeneration { reply })
+    }
+
+    pub fn create_note_revision(
+        &self,
+        note_id: i64,
+        summary: impl Into<String>,
+        is_manual: bool,
+    ) -> Result<NoteRevision, DbError> {
+        let summary = summary.into();
+        self.call(|reply| DbCommand::CreateNoteRevision {
+            note_id,
+            summary,
+            is_manual,
+            reply,
+        })
+    }
+
+    pub fn list_note_revisions(&self, note_id: i64) -> Result<Vec<NoteRevision>, DbError> {
+        self.call(|reply| DbCommand::ListNoteRevisions { note_id, reply })
+    }
+
+    pub fn restore_note_revision(&self, revision_id: i64) -> Result<Note, DbError> {
+        self.call(|reply| DbCommand::RestoreNoteRevision { revision_id, reply })
+    }
+
+    pub fn create_folder_revision(
+        &self,
+        folder_id: i64,
+        summary: impl Into<String>,
+        is_manual: bool,
+    ) -> Result<FolderRevision, DbError> {
+        let summary = summary.into();
+        self.call(|reply| DbCommand::CreateFolderRevision {
+            folder_id,
+            summary,
+            is_manual,
+            reply,
+        })
+    }
+
+    pub fn list_folder_revisions(
+        &self,
+        folder_id: Option<i64>,
+    ) -> Result<Vec<FolderRevision>, DbError> {
+        self.call(|reply| DbCommand::ListFolderRevisions { folder_id, reply })
+    }
+
+    pub fn restore_folder_revision(&self, revision_id: i64) -> Result<Folder, DbError> {
+        self.call(|reply| DbCommand::RestoreFolderRevision { revision_id, reply })
     }
 
     pub fn shutdown(&self) -> Result<(), DbError> {

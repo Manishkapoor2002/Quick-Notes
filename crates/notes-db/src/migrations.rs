@@ -6,7 +6,7 @@ use rusqlite_migration::{M, Migrations};
 
 use crate::error::DbError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE folders (
@@ -87,8 +87,33 @@ ALTER TABLE folders ADD COLUMN is_locked INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE notes ADD COLUMN is_locked INTEGER NOT NULL DEFAULT 0;
 "#;
 
+const SCHEMA_V3: &str = r#"
+CREATE TABLE note_revisions (
+    id             INTEGER PRIMARY KEY,
+    note_id        INTEGER NOT NULL,
+    title          TEXT NOT NULL DEFAULT '',
+    body_json      TEXT NOT NULL,
+    plain_text     TEXT NOT NULL DEFAULT '',
+    change_summary TEXT NOT NULL DEFAULT '',
+    is_manual      INTEGER NOT NULL DEFAULT 0,
+    created_at     INTEGER NOT NULL
+);
+CREATE INDEX idx_note_revisions_note ON note_revisions(note_id, created_at DESC, id DESC);
+
+CREATE TABLE folder_revisions (
+    id             INTEGER PRIMARY KEY,
+    folder_id      INTEGER NOT NULL,
+    name           TEXT NOT NULL DEFAULT '',
+    snapshot_json  TEXT NOT NULL,
+    change_summary TEXT NOT NULL DEFAULT '',
+    is_manual      INTEGER NOT NULL DEFAULT 0,
+    created_at     INTEGER NOT NULL
+);
+CREATE INDEX idx_folder_revisions_folder ON folder_revisions(folder_id, created_at DESC, id DESC);
+"#;
+
 pub fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![M::up(SCHEMA_V1), M::up(SCHEMA_V2)])
+    Migrations::new(vec![M::up(SCHEMA_V1), M::up(SCHEMA_V2), M::up(SCHEMA_V3)])
 }
 
 /// Ensures `dir` exists and is locked to `0700` on Unix.
