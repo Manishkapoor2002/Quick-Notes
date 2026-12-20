@@ -22,6 +22,7 @@ use crate::dialogs::{
     show_add_tag_dialog, show_delete_folder_dialog, show_empty_trash_dialog,
     show_new_folder_dialog,
 };
+use crate::find_bar::{FindBar, build_find_bar};
 use crate::formatting_bar::{
     attach_editor_shortcuts, build_formatting_bar, load_shortcut_config, matches_shortcut,
 };
@@ -30,6 +31,13 @@ use crate::rich_codec::{
 };
 use crate::sticky::StickyManager;
 use crate::sync_bus::{SyncBus, SyncEvent};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EditorMode {
+    Rich,
+    MarkdownRaw,
+    MarkdownPreview,
+}
 
 struct NoteRowItem {
     id: i64,
@@ -58,6 +66,7 @@ struct HubState {
     unlocked_folders: HashSet<i64>,
     is_loading_note: bool,
     is_refreshing_list: bool,
+    editor_mode: EditorMode,
     dirty_note: Option<(i64, String, RichDoc)>,
     debounce_source: Option<glib::SourceId>,
 }
@@ -95,6 +104,9 @@ struct HubWidgets {
     trash_btn: gtk4::Button,
     restore_btn: gtk4::Button,
     delete_perm_btn: gtk4::Button,
+    md_raw_btn: gtk4::ToggleButton,
+    md_preview_btn: gtk4::ToggleButton,
+    find_bar: FindBar,
     tags_wrap: gtk4::Box,
     theme_btn: gtk4::Button,
 }
@@ -341,6 +353,14 @@ pub fn build_main_hub(
         .css_classes(["destructive-action"])
         .visible(false)
         .build();
+    let md_raw_btn = gtk4::ToggleButton::builder()
+        .label("MD")
+        .tooltip_text("Toggle Raw Markdown Mode")
+        .build();
+    let md_preview_btn = gtk4::ToggleButton::builder()
+        .label("Preview")
+        .tooltip_text("Toggle Markdown Preview Mode")
+        .build();
 
     editor_header.pack_start(&pin_btn);
     editor_header.pack_start(&lock_btn);
@@ -351,6 +371,8 @@ pub fn build_main_hub(
     editor_header.pack_end(&trash_btn);
     editor_header.pack_end(&delete_perm_btn);
     editor_header.pack_end(&restore_btn);
+    editor_header.pack_end(&md_preview_btn);
+    editor_header.pack_end(&md_raw_btn);
 
     let title_entry = gtk4::Entry::builder()
         .placeholder_text("Note title…")
@@ -384,10 +406,13 @@ pub fn build_main_hub(
         .child(&text_view)
         .build();
 
+    let find_bar = build_find_bar(&text_view);
+
     let editor_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     editor_vbox.append(&title_entry);
     editor_vbox.append(&tags_wrap);
     editor_vbox.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+    editor_vbox.append(&find_bar.revealer);
     editor_vbox.append(&editor_scroll);
 
     let empty_status = adw::StatusPage::builder()
@@ -487,6 +512,7 @@ pub fn build_main_hub(
         unlocked_folders: HashSet::new(),
         is_loading_note: false,
         is_refreshing_list: false,
+        editor_mode: EditorMode::Rich,
         dirty_note: None,
         debounce_source: None,
     }));
@@ -523,6 +549,9 @@ pub fn build_main_hub(
         trash_btn,
         restore_btn,
         delete_perm_btn,
+        md_raw_btn,
+        md_preview_btn,
+        find_bar,
         tags_wrap,
         theme_btn,
     };
@@ -1325,9 +1354,59 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                 wc.search_entry.grab_focus();
                 return glib::Propagation::Stop;
             }
+            if matches_shortcut(key, mods, &cfg.find_in_note) {
+                wc.find_bar.open();
+                return glib::Propagation::Stop;
+            }
             glib::Propagation::Proceed
         });
         w.window.add_controller(key_ctrl);
+    }
+
+    // Markdown Raw / Preview mode toggles
+    {
+        let state = state.clone();
+        let wc = w.clone();
+        w.md_raw_btn.connect_toggled(move |btn| {
+            if state.borrow().is_loading_note {
+                return;
+            }
+            if btn.is_active() {
+                let prev = state.borrow().editor_mode;
+                if wc.md_preview_btn.is_active() {
+                    state.borrow_mut().is_loading_note = true;
+                    wc.md_preview_btn.set_active(false);
+                    state.borrow_mut().is_loading_note = false;
+                }
+                if prev != EditorMode::MarkdownRaw {
+                    switch_editor_mode(&state, &wc, EditorMode::MarkdownRaw);
+                }
+            } else if !wc.md_preview_btn.is_active() {
+                switch_editor_mode(&state, &wc, EditorMode::Rich);
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let wc = w.clone();
+        w.md_preview_btn.connect_toggled(move |btn| {
+            if state.borrow().is_loading_note {
+                return;
+            }
+            if btn.is_active() {
+                let prev = state.borrow().editor_mode;
+                if wc.md_raw_btn.is_active() {
+                    state.borrow_mut().is_loading_note = true;
+                    wc.md_raw_btn.set_active(false);
+                    state.borrow_mut().is_loading_note = false;
+                }
+                if prev != EditorMode::MarkdownPreview {
+                    switch_editor_mode(&state, &wc, EditorMode::MarkdownPreview);
+                }
+            } else if !wc.md_raw_btn.is_active() {
+                switch_editor_mode(&state, &wc, EditorMode::Rich);
+            }
+        });
     }
 
     // Real-time SyncBus listener (updates from detached Sticky Windows)
@@ -1502,6 +1581,9 @@ fn load_note_into_editor(state: &Rc<RefCell<HubState>>, w: &HubWidgets, note_id:
     apply_note_style(note.id, &note.style, &w.editor_vbox, &w.text_view);
 
     w.pin_btn.set_active(note.is_pinned);
+    w.md_raw_btn.set_active(false);
+    w.md_preview_btn.set_active(false);
+    state.borrow_mut().editor_mode = EditorMode::Rich;
     let in_trash = note.is_trashed;
     w.trash_btn.set_visible(!in_trash);
     w.restore_btn.set_visible(in_trash);
@@ -1511,14 +1593,80 @@ fn load_note_into_editor(state: &Rc<RefCell<HubState>>, w: &HubWidgets, note_id:
     w.editor_stack.set_visible_child_name("editor");
 
     refresh_note_tags(state, w, note.id);
+    w.find_bar.refresh();
 
     state.borrow_mut().is_loading_note = false;
 }
 
-fn schedule_debounced_save(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
-    let (is_loading, note_id) = {
+fn switch_editor_mode(
+    state: &Rc<RefCell<HubState>>,
+    w: &HubWidgets,
+    target_mode: EditorMode,
+) {
+    let (prev_mode, note_id) = {
         let s = state.borrow();
-        (s.is_loading_note, s.selected_note_id)
+        (s.editor_mode, s.selected_note_id)
+    };
+    if prev_mode == target_mode || note_id.is_none() {
+        return;
+    }
+
+    let title = w.title_entry.text().to_string();
+    let buf = w.text_view.buffer();
+    let current_doc = if prev_mode == EditorMode::MarkdownRaw {
+        let raw = buf.text(&buf.start_iter(), &buf.end_iter(), false).to_string();
+        let (_, doc) = markdown_to_rich_doc(&raw);
+        doc
+    } else {
+        extract_rich_doc(&buf)
+    };
+
+    state.borrow_mut().is_loading_note = true;
+    state.borrow_mut().editor_mode = target_mode;
+    match target_mode {
+        EditorMode::MarkdownRaw => {
+            let md = rich_doc_to_markdown(&title, &current_doc);
+            let body_only = md
+                .strip_prefix(&format!("# {title}\n\n"))
+                .unwrap_or(&md)
+                .to_string();
+            let raw_doc = RichDoc::from_plain_text(&body_only);
+            let s_cb = state.clone();
+            let w_cb = w.clone();
+            load_rich_doc(
+                &w.text_view,
+                &raw_doc,
+                Rc::new(move || schedule_debounced_save(&s_cb, &w_cb)),
+            );
+            w.text_view.set_editable(true);
+        }
+        EditorMode::MarkdownPreview => {
+            let s_cb = state.clone();
+            let w_cb = w.clone();
+            load_rich_doc(&w.text_view, &current_doc, Rc::new(move || {
+                schedule_debounced_save(&s_cb, &w_cb);
+            }));
+            w.text_view.set_editable(false);
+        }
+        EditorMode::Rich => {
+            let s_cb = state.clone();
+            let w_cb = w.clone();
+            load_rich_doc(
+                &w.text_view,
+                &current_doc,
+                Rc::new(move || schedule_debounced_save(&s_cb, &w_cb)),
+            );
+            w.text_view.set_editable(true);
+        }
+    }
+    w.find_bar.refresh();
+    state.borrow_mut().is_loading_note = false;
+}
+
+fn schedule_debounced_save(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
+    let (is_loading, note_id, mode) = {
+        let s = state.borrow();
+        (s.is_loading_note, s.selected_note_id, s.editor_mode)
     };
     if is_loading {
         return;
@@ -1529,7 +1677,13 @@ fn schedule_debounced_save(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
 
     let title = w.title_entry.text().to_string();
     let buf = w.text_view.buffer();
-    let doc = extract_rich_doc(&buf);
+    let doc = if mode == EditorMode::MarkdownRaw {
+        let raw = buf.text(&buf.start_iter(), &buf.end_iter(), false).to_string();
+        let (_, parsed) = markdown_to_rich_doc(&raw);
+        parsed
+    } else {
+        extract_rich_doc(&buf)
+    };
 
     let (bus, src) = {
         let mut s = state.borrow_mut();

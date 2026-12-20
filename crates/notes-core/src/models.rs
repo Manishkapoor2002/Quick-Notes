@@ -156,6 +156,7 @@ pub enum AppTheme {
 pub struct ShortcutConfig {
     pub new_note: String,
     pub search: String,
+    pub find_in_note: String,
     pub bold: String,
     pub italic: String,
     pub underline: String,
@@ -172,7 +173,8 @@ impl Default for ShortcutConfig {
     fn default() -> Self {
         Self {
             new_note: "<Ctrl>n".into(),
-            search: "<Ctrl>f".into(),
+            search: "<Ctrl><Shift>f".into(),
+            find_in_note: "<Ctrl>f".into(),
             bold: "<Ctrl>b".into(),
             italic: "<Ctrl>i".into(),
             underline: "<Ctrl>u".into(),
