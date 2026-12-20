@@ -1,8 +1,11 @@
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
+use notes_core::ShortcutConfig;
+use notes_db::DbHandle;
 
 use crate::rich_codec::{
     TAG_BOLD, TAG_CODE, TAG_ITALIC, TAG_STRIKETHROUGH, TAG_UNDERLINE, adjust_indent,
@@ -199,10 +202,39 @@ pub fn build_formatting_bar(
     bar
 }
 
-/// Attaches editor keyboard shortcuts (`Ctrl+B/I/U/X/Y`, `Ctrl+Shift+X/C/Arrows`, `Tab`/`Shift+Tab`).
+/// Loads customizable keyboard shortcuts from `app_settings`, falling back to defaults.
+pub fn load_shortcut_config(db: &DbHandle) -> ShortcutConfig {
+    db.get_setting("keyboard_shortcuts")
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str::<ShortcutConfig>(&s).ok())
+        .unwrap_or_default()
+}
+
+/// Persists customizable keyboard shortcuts into `app_settings`.
+pub fn save_shortcut_config(db: &DbHandle, cfg: &ShortcutConfig) {
+    if let Ok(json) = serde_json::to_string(cfg) {
+        let _ = db.set_setting("keyboard_shortcuts", json);
+    }
+}
+
+/// Returns `true` if `(key, mods)` matches a GTK accelerator string (e.g. `"<Ctrl><Shift>x"`).
+pub fn matches_shortcut(key: gdk::Key, mods: gdk::ModifierType, accel: &str) -> bool {
+    let Some((parsed_key, parsed_mods)) = gtk4::accelerator_parse(accel) else {
+        return false;
+    };
+    let relevant = gdk::ModifierType::CONTROL_MASK
+        | gdk::ModifierType::SHIFT_MASK
+        | gdk::ModifierType::ALT_MASK
+        | gdk::ModifierType::SUPER_MASK;
+    (mods & relevant) == (parsed_mods & relevant) && key.to_lower() == parsed_key.to_lower()
+}
+
+/// Attaches editor keyboard shortcuts (`Ctrl+B/I/U/X/Y`, `Ctrl+Shift+X/C/L/O/Arrows`, `Tab`/`Shift+Tab`).
 pub fn attach_editor_shortcuts(
     text_view: &gtk4::TextView,
     on_checklist_toggled: Rc<dyn Fn()>,
+    shortcuts: Rc<RefCell<ShortcutConfig>>,
 ) {
     let ctrl = gtk4::EventControllerKey::new();
     ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
@@ -211,17 +243,54 @@ pub fn attach_editor_shortcuts(
     ctrl.connect_key_pressed(move |_, key, _, mods| {
         let has_ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
         let has_shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
+        let cfg = shortcuts.borrow().clone();
+
+        if matches_shortcut(key, mods, &cfg.strikethrough) {
+            toggle_inline_tag(&tv.buffer(), TAG_STRIKETHROUGH);
+            return glib::Propagation::Stop;
+        }
+        if matches_shortcut(key, mods, &cfg.checklist) {
+            insert_checklist_at_cursor(&tv, on_checklist_toggled.clone());
+            return glib::Propagation::Stop;
+        }
+        if matches_shortcut(key, mods, &cfg.bullet_list) {
+            toggle_list_prefix(&tv.buffer(), false);
+            return glib::Propagation::Stop;
+        }
+        if matches_shortcut(key, mods, &cfg.numbered_list) {
+            toggle_list_prefix(&tv.buffer(), true);
+            return glib::Propagation::Stop;
+        }
+        if matches_shortcut(key, mods, &cfg.bold) {
+            toggle_inline_tag(&tv.buffer(), TAG_BOLD);
+            return glib::Propagation::Stop;
+        }
+        if matches_shortcut(key, mods, &cfg.italic) {
+            toggle_inline_tag(&tv.buffer(), TAG_ITALIC);
+            return glib::Propagation::Stop;
+        }
+        if matches_shortcut(key, mods, &cfg.underline) {
+            toggle_inline_tag(&tv.buffer(), TAG_UNDERLINE);
+            return glib::Propagation::Stop;
+        }
+        if matches_shortcut(key, mods, &cfg.cut) {
+            if tv.is_editable() {
+                tv.emit_cut_clipboard();
+                return glib::Propagation::Stop;
+            }
+        }
+        if matches_shortcut(key, mods, &cfg.redo) {
+            if tv.is_editable() {
+                let buf = tv.buffer();
+                if buf.can_redo() {
+                    buf.redo();
+                }
+                return glib::Propagation::Stop;
+            }
+        }
 
         if has_ctrl && has_shift {
             match key {
-                gdk::Key::X | gdk::Key::x => {
-                    toggle_inline_tag(&tv.buffer(), TAG_STRIKETHROUGH);
-                    return glib::Propagation::Stop;
-                }
-                gdk::Key::C | gdk::Key::c => {
-                    insert_checklist_at_cursor(&tv, on_checklist_toggled.clone());
-                    return glib::Propagation::Stop;
-                }
                 gdk::Key::Left
                 | gdk::Key::KP_Left
                 | gdk::Key::Right
@@ -232,37 +301,6 @@ pub fn attach_editor_shortcuts(
                 | gdk::Key::KP_Down => {
                     extend_selection_by_key(&tv, key);
                     return glib::Propagation::Stop;
-                }
-                _ => {}
-            }
-        } else if has_ctrl {
-            match key {
-                gdk::Key::b | gdk::Key::B => {
-                    toggle_inline_tag(&tv.buffer(), TAG_BOLD);
-                    return glib::Propagation::Stop;
-                }
-                gdk::Key::i | gdk::Key::I => {
-                    toggle_inline_tag(&tv.buffer(), TAG_ITALIC);
-                    return glib::Propagation::Stop;
-                }
-                gdk::Key::u | gdk::Key::U => {
-                    toggle_inline_tag(&tv.buffer(), TAG_UNDERLINE);
-                    return glib::Propagation::Stop;
-                }
-                gdk::Key::x | gdk::Key::X => {
-                    if tv.is_editable() {
-                        tv.emit_cut_clipboard();
-                        return glib::Propagation::Stop;
-                    }
-                }
-                gdk::Key::y | gdk::Key::Y => {
-                    if tv.is_editable() {
-                        let buf = tv.buffer();
-                        if buf.can_redo() {
-                            buf.redo();
-                        }
-                        return glib::Propagation::Stop;
-                    }
                 }
                 _ => {}
             }

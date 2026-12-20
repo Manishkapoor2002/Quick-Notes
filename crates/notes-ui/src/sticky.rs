@@ -11,7 +11,7 @@ use notes_core::{NewNote, Note, NoteStyle, RichDoc};
 use notes_db::DbHandle;
 
 use crate::appearance::{apply_note_style, build_appearance_popover};
-use crate::formatting_bar::attach_editor_shortcuts;
+use crate::formatting_bar::{attach_editor_shortcuts, load_shortcut_config};
 use crate::rich_codec::{create_tag_table, extract_rich_doc, load_rich_doc};
 use crate::sync_bus::{SyncBus, SyncEvent};
 
@@ -215,7 +215,8 @@ fn build_sticky_window(
     apply_note_style(note_id, &note.style, &surface, &text_view);
     *is_syncing.borrow_mut() = false;
 
-    attach_editor_shortcuts(&text_view, schedule_save.clone());
+    let shortcuts = Rc::new(RefCell::new(load_shortcut_config(&db)));
+    attach_editor_shortcuts(&text_view, schedule_save.clone(), shortcuts);
 
     // Wire edits
     {
