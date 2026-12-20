@@ -5,6 +5,24 @@ A fast, offline-first, strictly **zero-AI** desktop notes and floating sticky-no
 - **Version:** `1.0.0`
 - **Application ID:** `io.github.quicknotes.QuickNotes`
 - **License:** `GPL-3.0-or-later`
+- **Latest Release:** [Quick Notes v1.0.0 on GitHub Releases](https://github.com/Manishkapoor2002/Quick-Notes/releases/tag/v1.0.0)
+
+---
+
+## Download (`v1.0.0`)
+
+[![GitHub Release v1.0.0](https://img.shields.io/badge/release-v1.0.0-e95420?style=flat-square&logo=github)](https://github.com/Manishkapoor2002/Quick-Notes/releases/tag/v1.0.0)
+
+| Platform / Format | Download | Install Command |
+|---|---|---|
+| **Ubuntu / Debian / Linux Mint (`.deb`)** | [notes-ui_1.0.0-1_amd64.deb](https://github.com/Manishkapoor2002/Quick-Notes/releases/download/v1.0.0/notes-ui_1.0.0-1_amd64.deb) | `sudo apt install ./notes-ui_1.0.0-1_amd64.deb` |
+| **Fedora / openSUSE (`.rpm`)** | [notes-ui-1.0.0-1.x86_64.rpm](https://github.com/Manishkapoor2002/Quick-Notes/releases/download/v1.0.0/notes-ui-1.0.0-1.x86_64.rpm) | `sudo dnf install ./notes-ui-1.0.0-1.x86_64.rpm` / `sudo zypper install ./notes-ui-1.0.0-1.x86_64.rpm` |
+| **Arch Linux (`PKGBUILD`)** | [PKGBUILD](https://github.com/Manishkapoor2002/Quick-Notes/releases/download/v1.0.0/PKGBUILD) &middot; [.SRCINFO](https://github.com/Manishkapoor2002/Quick-Notes/releases/download/v1.0.0/.SRCINFO) | `makepkg -si` |
+| **RPM Spec** | [quicknotes.spec](https://github.com/Manishkapoor2002/Quick-Notes/releases/download/v1.0.0/quicknotes.spec) | `rpmbuild -ba quicknotes.spec` |
+| **Flatpak Manifest** | [io.github.quicknotes.QuickNotes.yml](https://github.com/Manishkapoor2002/Quick-Notes/releases/download/v1.0.0/io.github.quicknotes.QuickNotes.yml) | `flatpak-builder --user --install --force-clean build-dir io.github.quicknotes.QuickNotes.yml` |
+| **Checksums** | [SHA256SUMS](https://github.com/Manishkapoor2002/Quick-Notes/releases/download/v1.0.0/SHA256SUMS) | `sha256sum -c SHA256SUMS` |
+
+All release files are also available on the [v1.0.0 Release Page](https://github.com/Manishkapoor2002/Quick-Notes/releases/tag/v1.0.0).
 
 ---
 
