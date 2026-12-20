@@ -543,11 +543,7 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                 2 => NoteFilter::Checklists,
                 _ => NoteFilter::Trash,
             };
-            flush_dirty_now(&state);
-            state.borrow_mut().filter = filter;
-            wc.empty_trash_btn
-                .set_visible(matches!(filter, NoteFilter::Trash));
-            refresh_notes_list(&state, &wc);
+            switch_section_filter(&state, &wc, filter);
         });
     }
 
@@ -578,19 +574,15 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                     verify_system_password_async(move |res| {
                         if res.is_ok() {
                             state_auth.borrow_mut().unlocked_folders.insert(folder_id);
-                            state_auth.borrow_mut().filter = NoteFilter::Folder(folder_id);
-                            wc_auth.empty_trash_btn.set_visible(false);
                             refresh_folders(&state_auth, &wc_auth);
-                            refresh_notes_list(&state_auth, &wc_auth);
+                            switch_section_filter(&state_auth, &wc_auth, NoteFilter::Folder(folder_id));
                         } else {
                             wc_auth.folders_list.unselect_all();
                         }
                     });
                     return;
                 }
-                state.borrow_mut().filter = NoteFilter::Folder(folder_id);
-                wc.empty_trash_btn.set_visible(false);
-                refresh_notes_list(&state, &wc);
+                switch_section_filter(&state, &wc, NoteFilter::Folder(folder_id));
             }
         });
     }
@@ -604,10 +596,7 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
             wc.sidebar_list.unselect_all();
             wc.folders_list.unselect_all();
             if let Ok(tag_id) = row.widget_name().parse::<i64>() {
-                flush_dirty_now(&state);
-                state.borrow_mut().filter = NoteFilter::Tag(tag_id);
-                wc.empty_trash_btn.set_visible(false);
-                refresh_notes_list(&state, &wc);
+                switch_section_filter(&state, &wc, NoteFilter::Tag(tag_id));
             }
         });
     }
@@ -1543,14 +1532,48 @@ fn refresh_notes_list(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
             .collect()
     };
 
+    let mut found_selected = false;
     for item in items {
         let row = build_note_card_row(state, w, &item);
         w.notes_list.append(&row);
         if selected_id == Some(item.id) {
             w.notes_list.select_row(Some(&row));
+            found_selected = true;
         }
     }
     state.borrow_mut().is_refreshing_list = false;
+
+    if selected_id.is_some() && !found_selected {
+        clear_editor_to_empty(state, w);
+    }
+}
+
+fn clear_editor_to_empty(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
+    {
+        let mut s = state.borrow_mut();
+        s.is_loading_note = true;
+        s.selected_note_id = None;
+    }
+    w.title_entry.set_text("");
+    w.text_view.buffer().set_text("");
+    w.editor_stack.set_visible_child_name("empty");
+    state.borrow_mut().is_loading_note = false;
+}
+
+fn switch_section_filter(state: &Rc<RefCell<HubState>>, w: &HubWidgets, filter: NoteFilter) {
+    flush_dirty_now(state);
+    {
+        let mut s = state.borrow_mut();
+        s.filter = filter;
+        s.selected_note_id = None;
+    }
+    w.empty_trash_btn.set_visible(matches!(filter, NoteFilter::Trash));
+    refresh_notes_list(state, w);
+    if let Some(first_row) = w.notes_list.row_at_index(0) {
+        w.notes_list.select_row(Some(&first_row));
+    } else {
+        clear_editor_to_empty(state, w);
+    }
 }
 
 fn build_note_card_row(
