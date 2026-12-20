@@ -85,6 +85,8 @@ enum DbCommand {
     SearchNotes {
         query: String,
         include_trashed: bool,
+        unlocked_notes: Vec<i64>,
+        unlocked_folders: Vec<i64>,
         limit: usize,
         reply: Reply<Vec<SearchHit>>,
     },
@@ -397,11 +399,20 @@ fn run_actor_loop(
             DbCommand::SearchNotes {
                 query,
                 include_trashed,
+                unlocked_notes,
+                unlocked_folders,
                 limit,
                 reply,
             } => {
                 let res = match conn.as_ref() {
-                    Some(c) => repo::search_notes(c, &query, include_trashed, limit),
+                    Some(c) => repo::search_notes(
+                        c,
+                        &query,
+                        include_trashed,
+                        &unlocked_notes,
+                        &unlocked_folders,
+                        limit,
+                    ),
                     None => Err(DbError::ActorStopped),
                 };
                 let _ = reply.send(res);
@@ -702,10 +713,23 @@ impl DbHandle {
         include_trashed: bool,
         limit: usize,
     ) -> Result<Vec<SearchHit>, DbError> {
+        self.search_notes_for_session(query, include_trashed, Vec::new(), Vec::new(), limit)
+    }
+
+    pub fn search_notes_for_session(
+        &self,
+        query: impl Into<String>,
+        include_trashed: bool,
+        unlocked_notes: Vec<i64>,
+        unlocked_folders: Vec<i64>,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>, DbError> {
         let query = query.into();
         self.call(|reply| DbCommand::SearchNotes {
             query,
             include_trashed,
+            unlocked_notes,
+            unlocked_folders,
             limit,
             reply,
         })

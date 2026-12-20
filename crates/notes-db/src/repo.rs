@@ -318,42 +318,67 @@ pub fn search_notes(
     conn: &Connection,
     raw_query: &str,
     include_trashed: bool,
+    unlocked_notes: &[i64],
+    unlocked_folders: &[i64],
     limit: usize,
 ) -> Result<Vec<SearchHit>, DbError> {
     let Some(fts_query) = sanitize_fts5_query(raw_query) else {
         return Ok(Vec::new());
     };
 
-    let sql = if include_trashed {
-        "SELECT n.id,
-                CASE WHEN n.is_locked = 1 OR EXISTS(SELECT 1 FROM folders f WHERE f.id = n.folder_id AND f.is_locked = 1)
-                     THEN 'Private Note' ELSE n.title END,
-                CASE WHEN n.is_locked = 1 OR EXISTS(SELECT 1 FROM folders f WHERE f.id = n.folder_id AND f.is_locked = 1)
-                     THEN '🔒 Locked — authenticate to view' ELSE snippet(notes_fts, 1, '<b>', '</b>', '…', 16) END,
-                bm25(notes_fts, 5.0, 1.0) AS rank,
-                n.is_pinned, n.bg_color, n.updated_at
-         FROM notes_fts
-         INNER JOIN notes n ON n.id = notes_fts.rowid
-         WHERE notes_fts MATCH ?1
-         ORDER BY rank ASC, n.updated_at DESC
-         LIMIT ?2"
+    let mut bind_params: Vec<rusqlite::types::Value> = vec![fts_query.into()];
+
+    let note_lock_clause = if unlocked_notes.is_empty() {
+        "n.is_locked = 0".to_string()
     } else {
-        "SELECT n.id,
-                CASE WHEN n.is_locked = 1 OR EXISTS(SELECT 1 FROM folders f WHERE f.id = n.folder_id AND f.is_locked = 1)
-                     THEN 'Private Note' ELSE n.title END,
-                CASE WHEN n.is_locked = 1 OR EXISTS(SELECT 1 FROM folders f WHERE f.id = n.folder_id AND f.is_locked = 1)
-                     THEN '🔒 Locked — authenticate to view' ELSE snippet(notes_fts, 1, '<b>', '</b>', '…', 16) END,
-                bm25(notes_fts, 5.0, 1.0) AS rank,
-                n.is_pinned, n.bg_color, n.updated_at
-         FROM notes_fts
-         INNER JOIN notes n ON n.id = notes_fts.rowid
-         WHERE notes_fts MATCH ?1 AND n.is_trashed = 0
-         ORDER BY rank ASC, n.updated_at DESC
-         LIMIT ?2"
+        let mut placeholders = Vec::with_capacity(unlocked_notes.len());
+        for &id in unlocked_notes {
+            bind_params.push(id.into());
+            placeholders.push(format!("?{}", bind_params.len()));
+        }
+        format!("(n.is_locked = 0 OR n.id IN ({}))", placeholders.join(", "))
     };
 
-    let mut stmt = conn.prepare(sql)?;
-    let rows = stmt.query_map(params![fts_query, limit as i64], |row| {
+    let folder_lock_clause = if unlocked_folders.is_empty() {
+        "NOT EXISTS (SELECT 1 FROM folders f WHERE f.id = n.folder_id AND f.is_locked = 1)"
+            .to_string()
+    } else {
+        let mut placeholders = Vec::with_capacity(unlocked_folders.len());
+        for &id in unlocked_folders {
+            bind_params.push(id.into());
+            placeholders.push(format!("?{}", bind_params.len()));
+        }
+        format!(
+            "(NOT EXISTS (SELECT 1 FROM folders f WHERE f.id = n.folder_id AND f.is_locked = 1) OR n.folder_id IN ({}))",
+            placeholders.join(", ")
+        )
+    };
+
+    bind_params.push((limit as i64).into());
+    let limit_param = bind_params.len();
+    let trashed_clause = if include_trashed {
+        ""
+    } else {
+        " AND n.is_trashed = 0"
+    };
+
+    let sql = format!(
+        "SELECT n.id,
+                n.title,
+                snippet(notes_fts, 1, '<b>', '</b>', '…', 16),
+                bm25(notes_fts, 5.0, 1.0) AS rank,
+                n.is_pinned, n.bg_color, n.updated_at
+         FROM notes_fts
+         INNER JOIN notes n ON n.id = notes_fts.rowid
+         WHERE notes_fts MATCH ?1{trashed_clause}
+           AND {note_lock_clause}
+           AND {folder_lock_clause}
+         ORDER BY rank ASC, n.updated_at DESC
+         LIMIT ?{limit_param}"
+    );
+
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(bind_params), |row| {
         Ok(SearchHit {
             note_id: row.get(0)?,
             title: row.get(1)?,
