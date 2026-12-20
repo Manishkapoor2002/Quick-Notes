@@ -19,8 +19,8 @@ use notes_desktop::shortcuts::HotkeyStatus;
 
 use crate::appearance::{apply_note_style, build_appearance_popover, show_preferences_dialog};
 use crate::dialogs::{
-    show_add_tag_dialog, show_delete_folder_dialog, show_empty_trash_dialog,
-    show_new_folder_dialog,
+    show_add_tag_dialog, show_delete_folder_dialog, show_delete_note_dialog,
+    show_empty_trash_dialog, show_new_folder_dialog,
 };
 use crate::find_bar::{FindBar, build_find_bar};
 use crate::formatting_bar::{
@@ -29,7 +29,7 @@ use crate::formatting_bar::{
 use crate::history_ui::show_note_history_dialog;
 use crate::pdf_export::export_note_to_pdf;
 use crate::rich_codec::{
-    attach_link_click_handler, create_tag_table, extract_rich_doc, load_rich_doc,
+    DocUndoStack, attach_link_click_handler, create_tag_table, extract_rich_doc, load_rich_doc,
 };
 use crate::sticky::StickyManager;
 use crate::sync_bus::{SyncBus, SyncEvent};
@@ -59,6 +59,7 @@ struct HubState {
     app_id: &'static str,
     hotkey_status: Rc<RefCell<HotkeyStatus>>,
     shortcuts: Rc<RefCell<ShortcutConfig>>,
+    undo_stack: Rc<RefCell<DocUndoStack>>,
     is_quitting: Rc<RefCell<bool>>,
     hub_source_id: u64,
     filter: NoteFilter,
@@ -291,7 +292,7 @@ pub fn build_main_hub(
     list_header.pack_end(&empty_trash_btn);
 
     let search_entry = gtk4::SearchEntry::builder()
-        .placeholder_text("Search notes… (Ctrl+F)")
+        .placeholder_text("Search all notes… (Ctrl+Shift+F)")
         .margin_start(10)
         .margin_end(10)
         .margin_top(6)
@@ -438,7 +439,7 @@ pub fn build_main_hub(
     let empty_status = adw::StatusPage::builder()
         .icon_name("document-edit-symbolic")
         .title("No Note Selected")
-        .description("Select a note or press Ctrl+N to create one.")
+        .description("Select a note, press Ctrl+N to create one, or Ctrl+Shift+F to search all notes.")
         .build();
 
     let unlock_note_btn = gtk4::Button::builder()
@@ -515,6 +516,7 @@ pub fn build_main_hub(
 
     let hub_source_id = bus.next_source_id();
     let shortcuts = Rc::new(RefCell::new(load_shortcut_config(&db)));
+    let undo_stack = Rc::new(RefCell::new(DocUndoStack::default()));
     let state = Rc::new(RefCell::new(HubState {
         app: app.clone(),
         db,
@@ -523,6 +525,7 @@ pub fn build_main_hub(
         app_id,
         hotkey_status,
         shortcuts: shortcuts.clone(),
+        undo_stack: undo_stack.clone(),
         is_quitting,
         hub_source_id,
         filter: NoteFilter::All,
@@ -589,7 +592,7 @@ pub fn build_main_hub(
     let fmt_bar = build_formatting_bar(&text_view, on_checklist_toggled.clone());
     editor_vbox.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
     editor_vbox.append(&fmt_bar);
-    attach_editor_shortcuts(&text_view, on_checklist_toggled, shortcuts);
+    attach_editor_shortcuts(&text_view, on_checklist_toggled, shortcuts, undo_stack);
     attach_link_click_handler(&text_view);
 
     // Note Appearance Popover
@@ -900,21 +903,28 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
     {
         let state = state.clone();
         let wc = w.clone();
+        let win = w.window.clone();
         w.trash_btn.connect_clicked(move |_| {
             if is_selected_note_locked(&state) {
                 return;
             }
-            let (db, note_id, bus) = {
-                let s = state.borrow();
-                (s.db.clone(), s.selected_note_id, s.bus.clone())
-            };
+            let note_id = state.borrow().selected_note_id;
             if let Some(id) = note_id {
-                flush_dirty_now(&state);
-                let _ = db.set_note_trashed(id, true);
-                bus.publish(SyncEvent::NoteTrashed { note_id: id });
-                state.borrow_mut().selected_note_id = None;
-                wc.editor_stack.set_visible_child_name("empty");
-                refresh_notes_list(&state, &wc);
+                let title = wc.title_entry.text().to_string();
+                let st_c = state.clone();
+                let wc_c = wc.clone();
+                show_delete_note_dialog(&win, &title, false, move || {
+                    let (db, bus) = {
+                        let s = st_c.borrow();
+                        (s.db.clone(), s.bus.clone())
+                    };
+                    flush_dirty_now(&st_c);
+                    let _ = db.set_note_trashed(id, true);
+                    bus.publish(SyncEvent::NoteTrashed { note_id: id });
+                    st_c.borrow_mut().selected_note_id = None;
+                    wc_c.editor_stack.set_visible_child_name("empty");
+                    refresh_notes_list(&st_c, &wc_c);
+                });
             }
         });
     }
@@ -940,19 +950,23 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
     {
         let state = state.clone();
         let wc = w.clone();
+        let win = w.window.clone();
         w.delete_perm_btn.connect_clicked(move |_| {
             if is_selected_note_locked(&state) {
                 return;
             }
-            let (db, note_id) = {
-                let s = state.borrow();
-                (s.db.clone(), s.selected_note_id)
-            };
+            let note_id = state.borrow().selected_note_id;
             if let Some(id) = note_id {
-                let _ = db.delete_note_permanently(id);
-                state.borrow_mut().selected_note_id = None;
-                wc.editor_stack.set_visible_child_name("empty");
-                refresh_notes_list(&state, &wc);
+                let title = wc.title_entry.text().to_string();
+                let st_c = state.clone();
+                let wc_c = wc.clone();
+                show_delete_note_dialog(&win, &title, true, move || {
+                    let db = st_c.borrow().db.clone();
+                    let _ = db.delete_note_permanently(id);
+                    st_c.borrow_mut().selected_note_id = None;
+                    wc_c.editor_stack.set_visible_child_name("empty");
+                    refresh_notes_list(&st_c, &wc_c);
+                });
             }
         });
     }
@@ -1687,6 +1701,7 @@ fn load_note_into_editor(state: &Rc<RefCell<HubState>>, w: &HubWidgets, note_id:
     w.title_entry.set_text(&note.title);
     let doc = RichDoc::from_json(&note.body_json)
         .unwrap_or_else(|_| RichDoc::from_plain_text(&note.plain_text));
+    state.borrow().undo_stack.borrow_mut().reset(doc.clone());
     let s_cb = state.clone();
     let w_cb = w.clone();
     load_rich_doc(
@@ -1805,6 +1820,7 @@ fn schedule_debounced_save(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
 
     let (bus, src) = {
         let mut s = state.borrow_mut();
+        s.undo_stack.borrow_mut().push(doc.clone());
         s.dirty_note = Some((note_id, title.clone(), doc.clone()));
         let src = s.hub_source_id;
         if let Some(deb_src) = s.debounce_source.take() {
@@ -2102,22 +2118,28 @@ fn build_note_card_row(
         let state_t = state.clone();
         let w_t = w.clone();
         let nid = item.id;
+        let title_t = item.title.clone();
         trash_card_btn.set_sensitive(!item.is_locked_effective);
         let locked_card = item.is_locked_effective;
         trash_card_btn.connect_clicked(move |_| {
             if locked_card {
                 return;
             }
-            let (db, bus) = {
-                let s = state_t.borrow();
-                (s.db.clone(), s.bus.clone())
-            };
-            let _ = db.set_note_trashed(nid, true);
-            bus.publish(SyncEvent::NoteTrashed { note_id: nid });
-            if state_t.borrow().selected_note_id == Some(nid) {
-                clear_editor_to_empty(&state_t, &w_t);
-            }
-            refresh_notes_list(&state_t, &w_t);
+            let win = w_t.window.clone();
+            let st_c = state_t.clone();
+            let w_c = w_t.clone();
+            show_delete_note_dialog(&win, &title_t, false, move || {
+                let (db, bus) = {
+                    let s = st_c.borrow();
+                    (s.db.clone(), s.bus.clone())
+                };
+                let _ = db.set_note_trashed(nid, true);
+                bus.publish(SyncEvent::NoteTrashed { note_id: nid });
+                if st_c.borrow().selected_note_id == Some(nid) {
+                    clear_editor_to_empty(&st_c, &w_c);
+                }
+                refresh_notes_list(&st_c, &w_c);
+            });
         });
     }
     top.append(&trash_card_btn);

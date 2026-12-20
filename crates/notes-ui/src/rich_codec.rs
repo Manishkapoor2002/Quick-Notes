@@ -7,6 +7,52 @@ use gtk4::pango;
 use gtk4::prelude::*;
 use notes_core::{Block, BlockType, Mark, RICH_DOC_VERSION, RichDoc, Span, char_len};
 
+/// Full-document `RichDoc` undo/redo stack covering text, tags, colors, images, screenshots,
+/// tables, checklists, and links.
+#[derive(Clone, Default)]
+pub struct DocUndoStack {
+    undo: Vec<RichDoc>,
+    redo: Vec<RichDoc>,
+    pub restoring: bool,
+}
+
+impl DocUndoStack {
+    pub fn reset(&mut self, initial: RichDoc) {
+        self.undo.clear();
+        self.redo.clear();
+        self.undo.push(initial);
+    }
+
+    pub fn push(&mut self, doc: RichDoc) {
+        if self.restoring {
+            return;
+        }
+        if self.undo.last() == Some(&doc) {
+            return;
+        }
+        self.undo.push(doc);
+        if self.undo.len() > 100 {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    pub fn undo(&mut self) -> Option<RichDoc> {
+        if self.undo.len() <= 1 {
+            return None;
+        }
+        let current = self.undo.pop()?;
+        self.redo.push(current);
+        self.undo.last().cloned()
+    }
+
+    pub fn redo(&mut self) -> Option<RichDoc> {
+        let next = self.redo.pop()?;
+        self.undo.push(next.clone());
+        Some(next)
+    }
+}
+
 pub const TAG_BOLD: &str = "bold";
 pub const TAG_ITALIC: &str = "italic";
 pub const TAG_UNDERLINE: &str = "underline";
@@ -267,7 +313,10 @@ pub fn load_rich_doc(
                 let check = gtk4::CheckButton::builder()
                     .active(checked)
                     .valign(gtk4::Align::Center)
+                    .halign(gtk4::Align::Center)
+                    .margin_top(1)
                     .margin_end(6)
+                    .css_classes(["note-check"])
                     .build();
                 text_view.add_child_at_anchor(&check, &anchor);
                 prefix_chars = 1; // \u{FFFC}
@@ -648,7 +697,10 @@ fn attach_check_button(
     let check = gtk4::CheckButton::builder()
         .active(false)
         .valign(gtk4::Align::Center)
+        .halign(gtk4::Align::Center)
+        .margin_top(1)
         .margin_end(6)
+        .css_classes(["note-check"])
         .build();
     text_view.add_child_at_anchor(&check, &anchor);
 

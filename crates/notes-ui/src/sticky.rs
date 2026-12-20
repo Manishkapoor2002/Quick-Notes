@@ -12,7 +12,9 @@ use notes_db::DbHandle;
 
 use crate::appearance::{apply_note_style, build_appearance_popover};
 use crate::formatting_bar::{attach_editor_shortcuts, load_shortcut_config};
-use crate::rich_codec::{attach_link_click_handler, create_tag_table, extract_rich_doc, load_rich_doc};
+use crate::rich_codec::{
+    DocUndoStack, attach_link_click_handler, create_tag_table, extract_rich_doc, load_rich_doc,
+};
 use crate::sync_bus::{SyncBus, SyncEvent};
 
 /// Tracks open detached sticky windows by `note_id` to prevent duplicates.
@@ -173,6 +175,7 @@ fn build_sticky_window(
     let is_syncing = Rc::new(RefCell::new(false));
     let debounce: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
 
+    let undo_stack = Rc::new(RefCell::new(DocUndoStack::default()));
     let schedule_save: Rc<dyn Fn()> = {
         let db = db.clone();
         let bus = bus.clone();
@@ -180,6 +183,7 @@ fn build_sticky_window(
         let text_view = text_view.clone();
         let is_syncing = is_syncing.clone();
         let debounce = debounce.clone();
+        let undo_s = undo_stack.clone();
         Rc::new(move || {
             if *is_syncing.borrow() {
                 return;
@@ -189,6 +193,7 @@ fn build_sticky_window(
             }
             let title = title_entry.text().to_string();
             let doc = extract_rich_doc(&text_view.buffer());
+            undo_s.borrow_mut().push(doc.clone());
             bus.publish(SyncEvent::NoteContentUpdated {
                 note_id,
                 title: title.clone(),
@@ -210,13 +215,14 @@ fn build_sticky_window(
     // Initial load
     let doc = RichDoc::from_json(&note.body_json)
         .unwrap_or_else(|_| RichDoc::from_plain_text(&note.plain_text));
+    undo_stack.borrow_mut().reset(doc.clone());
     *is_syncing.borrow_mut() = true;
     load_rich_doc(&text_view, &doc, schedule_save.clone());
     apply_note_style(note_id, &note.style, &surface, &text_view);
     *is_syncing.borrow_mut() = false;
 
     let shortcuts = Rc::new(RefCell::new(load_shortcut_config(&db)));
-    attach_editor_shortcuts(&text_view, schedule_save.clone(), shortcuts);
+    attach_editor_shortcuts(&text_view, schedule_save.clone(), shortcuts, undo_stack);
     attach_link_click_handler(&text_view);
 
     // Wire edits
