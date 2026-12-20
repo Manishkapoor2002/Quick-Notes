@@ -55,6 +55,12 @@ pub fn verify_backup_file(
     expected_note_count: Option<i64>,
 ) -> Result<u32, DbError> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    #[cfg(feature = "encryption")]
+    {
+        let key = crate::crypto::get_or_create_db_key()?;
+        let escaped_key = key.replace('\'', "''");
+        conn.execute_batch(&format!("PRAGMA key = '{escaped_key}';"))?;
+    }
 
     let integrity: String = conn.query_row("PRAGMA integrity_check;", [], |r| r.get(0))?;
     if integrity.to_lowercase() != "ok" {
