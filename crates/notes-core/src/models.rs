@@ -11,6 +11,8 @@ pub struct Folder {
     pub color_hex: Option<String>,
     pub sort_order: i32,
     pub is_locked: bool,
+    #[serde(default)]
+    pub is_trashed: bool,
     pub created_at: i64,
 }
 

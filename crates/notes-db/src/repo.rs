@@ -229,6 +229,7 @@ pub fn delete_note_permanently(conn: &Connection, note_id: i64) -> Result<(), Db
 
 pub fn empty_trash(conn: &Connection) -> Result<usize, DbError> {
     let count = conn.execute("DELETE FROM notes WHERE is_trashed = 1", [])?;
+    let _ = conn.execute("DELETE FROM folders WHERE is_trashed = 1", [])?;
     Ok(count)
 }
 
@@ -421,18 +422,38 @@ pub fn create_folder(
     name: &str,
     color_hex: Option<&str>,
 ) -> Result<Folder, DbError> {
+    let trimmed = name.trim();
+    let existing: Vec<String> = {
+        let mut stmt = conn.prepare("SELECT name FROM folders")?;
+        stmt.query_map([], |r| r.get(0))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    let mut final_name = trimmed.to_string();
+    if existing.iter().any(|e| e.eq_ignore_ascii_case(&final_name)) {
+        let mut idx = 1usize;
+        loop {
+            let candidate = format!("{trimmed} ({idx})");
+            if !existing.iter().any(|e| e.eq_ignore_ascii_case(&candidate)) {
+                final_name = candidate;
+                break;
+            }
+            idx += 1;
+        }
+    }
+
     let now = now_unix_secs();
     conn.execute(
         "INSERT INTO folders (name, color_hex, sort_order, created_at) VALUES (?1, ?2, 0, ?3)",
-        params![name, color_hex, now],
+        params![final_name, color_hex, now],
     )?;
     let id = conn.last_insert_rowid();
     Ok(Folder {
         id,
-        name: name.to_string(),
+        name: final_name,
         color_hex: color_hex.map(str::to_string),
         sort_order: 0,
         is_locked: false,
+        is_trashed: false,
         created_at: now,
     })
 }
@@ -441,6 +462,26 @@ pub fn rename_folder(conn: &Connection, folder_id: i64, new_name: &str) -> Resul
     conn.execute(
         "UPDATE folders SET name = ?1 WHERE id = ?2",
         params![new_name, folder_id],
+    )?;
+    Ok(())
+}
+
+pub fn set_folder_trashed(
+    conn: &Connection,
+    folder_id: i64,
+    trashed: bool,
+) -> Result<(), DbError> {
+    let now = now_unix_secs();
+    if trashed {
+        let _ = create_folder_revision(conn, folder_id, "Auto-backup before moving folder to Trash", false);
+    }
+    conn.execute(
+        "UPDATE folders SET is_trashed = ?1 WHERE id = ?2",
+        params![i64::from(trashed), folder_id],
+    )?;
+    conn.execute(
+        "UPDATE notes SET is_trashed = ?1, updated_at = ?2 WHERE folder_id = ?3",
+        params![i64::from(trashed), now, folder_id],
     )?;
     Ok(())
 }
@@ -454,7 +495,7 @@ pub fn delete_folder(conn: &Connection, folder_id: i64) -> Result<(), DbError> {
 
 pub fn list_folders(conn: &Connection) -> Result<Vec<Folder>, DbError> {
     let mut stmt = conn.prepare(
-        "SELECT id, name, color_hex, sort_order, is_locked, created_at FROM folders ORDER BY sort_order ASC, name ASC",
+        "SELECT id, name, color_hex, sort_order, is_locked, is_trashed, created_at FROM folders WHERE is_trashed = 0 ORDER BY sort_order ASC, name ASC",
     )?;
     let rows = stmt.query_map([], |row| {
         Ok(Folder {
@@ -463,7 +504,26 @@ pub fn list_folders(conn: &Connection) -> Result<Vec<Folder>, DbError> {
             color_hex: row.get(2)?,
             sort_order: row.get(3)?,
             is_locked: row.get::<_, i64>(4)? != 0,
-            created_at: row.get(5)?,
+            is_trashed: row.get::<_, i64>(5)? != 0,
+            created_at: row.get(6)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+pub fn list_trashed_folders(conn: &Connection) -> Result<Vec<Folder>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, color_hex, sort_order, is_locked, is_trashed, created_at FROM folders WHERE is_trashed = 1 ORDER BY name ASC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(Folder {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            color_hex: row.get(2)?,
+            sort_order: row.get(3)?,
+            is_locked: row.get::<_, i64>(4)? != 0,
+            is_trashed: row.get::<_, i64>(5)? != 0,
+            created_at: row.get(6)?,
         })
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -666,6 +726,7 @@ pub fn create_folder_revision(
                     color_hex: r.get(2)?,
                     sort_order: r.get(3)?,
                     is_locked: r.get::<_, i64>(4)? != 0,
+                    is_trashed: false,
                     created_at: r.get(5)?,
                 })
             },
@@ -827,6 +888,7 @@ pub fn restore_folder_revision(conn: &Connection, revision_id: i64) -> Result<Fo
                 color_hex: r.get(2)?,
                 sort_order: r.get(3)?,
                 is_locked: r.get::<_, i64>(4)? != 0,
+                is_trashed: false,
                 created_at: r.get(5)?,
             })
         },

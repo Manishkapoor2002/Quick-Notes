@@ -19,8 +19,8 @@ use notes_desktop::shortcuts::HotkeyStatus;
 
 use crate::appearance::{apply_note_style, build_appearance_popover, show_preferences_dialog};
 use crate::dialogs::{
-    show_add_tag_dialog, show_delete_folder_dialog, show_delete_note_dialog,
-    show_empty_trash_dialog, show_new_folder_dialog,
+    show_add_tag_dialog, show_auth_cancelled_dialog, show_delete_folder_dialog,
+    show_delete_note_dialog, show_empty_trash_dialog, show_new_folder_dialog,
 };
 use crate::find_bar::{FindBar, build_find_bar};
 use crate::formatting_bar::{
@@ -48,6 +48,7 @@ struct NoteRowItem {
     updated_at: i64,
     is_pinned: bool,
     is_locked_effective: bool,
+    is_trashed: bool,
     bg_color: Option<String>,
 }
 
@@ -723,7 +724,20 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         w.new_folder_btn.connect_clicked(move |_| {
             let state = state.clone();
             let wc = wc.clone();
-            show_new_folder_dialog(&win, move |name| {
+            let existing_names: Vec<String> = {
+                let db = state.borrow().db.clone();
+                let mut names: Vec<String> = db
+                    .list_folders()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|f| f.name)
+                    .collect();
+                for tf in db.list_trashed_folders().unwrap_or_default() {
+                    names.push(tf.name);
+                }
+                names
+            };
+            show_new_folder_dialog(&win, existing_names, move |name| {
                 let db = state.borrow().db.clone();
                 if db.create_folder(name, None).is_ok() {
                     refresh_folders(&state, &wc);
@@ -991,6 +1005,7 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                     let _ = db.empty_trash();
                     state.borrow_mut().selected_note_id = None;
                     wc.editor_stack.set_visible_child_name("empty");
+                    refresh_folders(&state, &wc);
                     refresh_notes_list(&state, &wc);
                 };
                 if has_locked_trashed {
@@ -1944,6 +1959,7 @@ fn refresh_notes_list(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                     updated_at: h.updated_at,
                     is_pinned: h.is_pinned,
                     is_locked_effective: eff_locked,
+                    is_trashed: matches!(filter, NoteFilter::Trash),
                     bg_color: h.bg_color,
                 }
             })
@@ -1966,11 +1982,19 @@ fn refresh_notes_list(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                     updated_at: n.updated_at,
                     is_pinned: n.is_pinned,
                     is_locked_effective: eff_locked,
+                    is_trashed: n.is_trashed,
                     bg_color: n.style.bg_color,
                 }
             })
             .collect()
     };
+
+    if matches!(filter, NoteFilter::Trash) && query.trim().is_empty() {
+        for tf in db.list_trashed_folders().unwrap_or_default() {
+            let row = build_trashed_folder_row(state, w, &tf);
+            w.notes_list.append(&row);
+        }
+    }
 
     let mut found_selected = false;
     for item in items {
@@ -2106,16 +2130,57 @@ fn build_note_card_row(
     }
     top.append(&pin_card_btn);
 
+    if item.is_trashed {
+        let restore_card_btn = gtk4::Button::builder()
+            .icon_name("edit-undo-symbolic")
+            .tooltip_text("Restore Note from Trash")
+            .css_classes(["flat"])
+            .build();
+        {
+            let state_r = state.clone();
+            let w_r = w.clone();
+            let nid = item.id;
+            restore_card_btn.set_sensitive(!item.is_locked_effective);
+            let locked_card = item.is_locked_effective;
+            restore_card_btn.connect_clicked(move |_| {
+                if locked_card {
+                    return;
+                }
+                let db = state_r.borrow().db.clone();
+                if db.set_note_trashed(nid, false).is_ok() {
+                    if state_r.borrow().selected_note_id == Some(nid) {
+                        clear_editor_to_empty(&state_r, &w_r);
+                    }
+                    refresh_notes_list(&state_r, &w_r);
+                }
+            });
+        }
+        top.append(&restore_card_btn);
+    }
+
     let trash_card_btn = gtk4::Button::builder()
-        .icon_name("user-trash-symbolic")
-        .tooltip_text("Move Note to Trash")
-        .css_classes(["flat", "dim-label"])
+        .icon_name(if item.is_trashed {
+            "edit-delete-symbolic"
+        } else {
+            "user-trash-symbolic"
+        })
+        .tooltip_text(if item.is_trashed {
+            "Delete Note Permanently"
+        } else {
+            "Move Note to Trash"
+        })
+        .css_classes(if item.is_trashed {
+            &["flat", "destructive-action"][..]
+        } else {
+            &["flat", "dim-label"][..]
+        })
         .build();
     {
         let state_t = state.clone();
         let w_t = w.clone();
         let nid = item.id;
         let title_t = item.title.clone();
+        let is_perm = item.is_trashed;
         trash_card_btn.set_sensitive(!item.is_locked_effective);
         let locked_card = item.is_locked_effective;
         trash_card_btn.connect_clicked(move |_| {
@@ -2125,13 +2190,17 @@ fn build_note_card_row(
             let win = w_t.window.clone();
             let st_c = state_t.clone();
             let w_c = w_t.clone();
-            show_delete_note_dialog(&win, &title_t, false, move || {
+            show_delete_note_dialog(&win, &title_t, is_perm, move || {
                 let (db, bus) = {
                     let s = st_c.borrow();
                     (s.db.clone(), s.bus.clone())
                 };
-                let _ = db.set_note_trashed(nid, true);
-                bus.publish(SyncEvent::NoteTrashed { note_id: nid });
+                if is_perm {
+                    let _ = db.delete_note_permanently(nid);
+                } else {
+                    let _ = db.set_note_trashed(nid, true);
+                    bus.publish(SyncEvent::NoteTrashed { note_id: nid });
+                }
                 if st_c.borrow().selected_note_id == Some(nid) {
                     clear_editor_to_empty(&st_c, &w_c);
                 }
@@ -2169,6 +2238,107 @@ fn build_note_card_row(
         .name(item.id.to_string())
         .build();
     row
+}
+
+fn build_trashed_folder_row(
+    state: &Rc<RefCell<HubState>>,
+    w: &HubWidgets,
+    folder: &notes_core::Folder,
+) -> gtk4::ListBoxRow {
+    let hbox = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    hbox.add_css_class("note-card");
+
+    let icon = gtk4::Image::from_icon_name(if folder.is_locked {
+        "changes-prevent-symbolic"
+    } else {
+        "folder-symbolic"
+    });
+    hbox.append(&icon);
+
+    let lbl = gtk4::Label::builder()
+        .label(format!("Folder: {}", folder.name))
+        .xalign(0.0)
+        .hexpand(true)
+        .ellipsize(gtk4::pango::EllipsizeMode::End)
+        .css_classes(["heading"])
+        .build();
+    hbox.append(&lbl);
+
+    let restore_btn = gtk4::Button::builder()
+        .icon_name("edit-undo-symbolic")
+        .tooltip_text("Restore Folder & Notes from Trash")
+        .css_classes(["flat"])
+        .build();
+    {
+        let state_r = state.clone();
+        let w_r = w.clone();
+        let fid = folder.id;
+        restore_btn.connect_clicked(move |_| {
+            let db = state_r.borrow().db.clone();
+            if db.set_folder_trashed(fid, false).is_ok() {
+                refresh_folders(&state_r, &w_r);
+                refresh_tags(&state_r, &w_r);
+                refresh_notes_list(&state_r, &w_r);
+            }
+        });
+    }
+    hbox.append(&restore_btn);
+
+    let del_btn = gtk4::Button::builder()
+        .icon_name("edit-delete-symbolic")
+        .tooltip_text("Delete Folder & Notes Permanently")
+        .css_classes(["flat", "destructive-action"])
+        .build();
+    {
+        let state_d = state.clone();
+        let w_d = w.clone();
+        let fid = folder.id;
+        let fname = folder.name.clone();
+        let is_locked = folder.is_locked;
+        del_btn.connect_clicked(move |_| {
+            let win = w_d.window.clone();
+            let st_c = state_d.clone();
+            let w_c = w_d.clone();
+            let any_locked_note = st_c
+                .borrow()
+                .db
+                .list_notes(NoteFilter::Trash)
+                .unwrap_or_default()
+                .into_iter()
+                .any(|n| n.folder_id == Some(fid) && n.is_locked);
+            let needs_auth = is_locked || any_locked_note;
+            show_delete_note_dialog(&win, &format!("Folder: {fname}"), true, move || {
+                if needs_auth {
+                    let st_a = st_c.clone();
+                    let w_a = w_c.clone();
+                    let win_err = w_c.window.clone();
+                    verify_system_password_async(move |res| {
+                        if res.is_ok() {
+                            let db = st_a.borrow().db.clone();
+                            let _ = db.delete_folder(fid);
+                            refresh_folders(&st_a, &w_a);
+                            refresh_tags(&st_a, &w_a);
+                            refresh_notes_list(&st_a, &w_a);
+                        } else {
+                            show_auth_cancelled_dialog(&win_err);
+                        }
+                    });
+                } else {
+                    let db = st_c.borrow().db.clone();
+                    let _ = db.delete_folder(fid);
+                    refresh_folders(&st_c, &w_c);
+                    refresh_tags(&st_c, &w_c);
+                    refresh_notes_list(&st_c, &w_c);
+                }
+            });
+        });
+    }
+    hbox.append(&del_btn);
+
+    gtk4::ListBoxRow::builder()
+        .child(&hbox)
+        .selectable(false)
+        .build()
 }
 
 fn refresh_folders(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
@@ -2266,20 +2436,22 @@ fn refresh_folders(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                 let state_c = state_d.clone();
                 let w_c = w_d.clone();
                 let win = w_d.window.clone();
-                let perform_delete = move |state_x: Rc<RefCell<HubState>>, w_x: HubWidgets| {
+                let (has_protected, folder_note_ids) = {
+                    let db = state_d.borrow().db.clone();
+                    let notes = db.list_notes(NoteFilter::Folder(fid)).unwrap_or_default();
+                    let any_locked_note = notes.iter().any(|n| n.is_locked);
+                    let ids: Vec<i64> = notes.into_iter().map(|n| n.id).collect();
+                    (is_locked || any_locked_note, ids)
+                };
+
+                let perform_trash_folder = move |state_x: Rc<RefCell<HubState>>, w_x: HubWidgets| {
                     let (db, bus, was_viewing_deleted, current_sel) = {
                         let mut s = state_x.borrow_mut();
                         s.unlocked_folders.remove(&fid);
                         let viewing = matches!(s.filter, NoteFilter::Folder(id) if id == fid);
                         (s.db.clone(), s.bus.clone(), viewing, s.selected_note_id)
                     };
-                    let folder_note_ids: Vec<i64> = db
-                        .list_notes(NoteFilter::Folder(fid))
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|n| n.id)
-                        .collect();
-                    if db.delete_folder(fid).is_ok() {
+                    if db.set_folder_trashed(fid, true).is_ok() {
                         for nid in &folder_note_ids {
                             state_x.borrow_mut().unlocked_notes.remove(nid);
                             bus.publish(SyncEvent::NoteTrashed { note_id: *nid });
@@ -2300,17 +2472,22 @@ fn refresh_folders(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                         }
                     }
                 };
-                show_delete_folder_dialog(&win, &fname, move || {
-                    if is_locked {
+
+                show_delete_folder_dialog(&win, &fname, has_protected, move || {
+                    if has_protected {
                         let s_auth = state_c.clone();
                         let w_auth = w_c.clone();
+                        let win_err = w_c.window.clone();
+                        let do_trash = perform_trash_folder.clone();
                         verify_system_password_async(move |res| {
                             if res.is_ok() {
-                                perform_delete(s_auth.clone(), w_auth.clone());
+                                do_trash(s_auth, w_auth);
+                            } else {
+                                show_auth_cancelled_dialog(&win_err);
                             }
                         });
                     } else {
-                        perform_delete(state_c.clone(), w_c.clone());
+                        perform_trash_folder(state_c.clone(), w_c.clone());
                     }
                 });
             });
