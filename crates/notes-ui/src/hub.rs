@@ -130,7 +130,10 @@ pub fn build_main_hub(
         ("Checklists", "checkbox-checked-symbolic"),
         ("Trash", "user-trash-symbolic"),
     ] {
-        let row = adw::ActionRow::builder().title(label).build();
+        let row = adw::ActionRow::builder()
+            .title(label)
+            .title_lines(1)
+            .build();
         row.add_prefix(&gtk4::Image::from_icon_name(icon));
         sidebar_list.append(&row);
     }
@@ -1685,6 +1688,7 @@ fn refresh_folders(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         let is_session_unlocked = unlocked_folders.contains(&folder.id);
         let row = adw::ActionRow::builder()
             .title(&folder.name)
+            .title_lines(1)
             .name(folder.id.to_string())
             .build();
         let prefix_icon = if folder.is_locked && !is_session_unlocked {
@@ -1762,6 +1766,7 @@ fn refresh_tags(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
     for tag in db.list_tags().unwrap_or_default() {
         let row = adw::ActionRow::builder()
             .title(format!("#{}", tag.name))
+            .title_lines(1)
             .name(tag.id.to_string())
             .build();
         w.tags_list.append(&row);
