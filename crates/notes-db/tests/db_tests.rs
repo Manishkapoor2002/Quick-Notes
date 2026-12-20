@@ -302,12 +302,17 @@ fn private_notes_and_folders_lock_mask_search_and_block_stickies() {
     assert!(handle.get_note(n_individual.id).unwrap().unwrap().is_locked);
     assert!(handle.list_folders().unwrap()[0].is_locked);
 
-    // Search hits must mask title & snippet
+    // Unauthenticated search must exclude locked notes and locked-folder notes completely (no oracle)
     let hits = handle.search_notes("Account", false, 10).unwrap();
-    assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].note_id, n_folder.id);
-    assert_eq!(hits[0].title, "Private Note");
-    assert!(hits[0].snippet.contains("Locked"));
+    assert!(hits.is_empty());
+
+    // Session-unlocked folder reveals only that folder's matching note
+    let session_hits = handle
+        .search_notes_for_session("Account", false, vec![], vec![secret_folder.id], 10)
+        .unwrap();
+    assert_eq!(session_hits.len(), 1);
+    assert_eq!(session_hits[0].note_id, n_folder.id);
+    assert_eq!(session_hits[0].title, "Bank Info");
 
     // Unlock folder -> search reveals title & snippet again
     handle.set_folder_locked(secret_folder.id, false).unwrap();

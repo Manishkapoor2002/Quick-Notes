@@ -1410,16 +1410,29 @@ fn refresh_notes_list(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         .filter(|f| f.is_locked && !unlocked_folders.contains(&f.id))
         .map(|f| f.id)
         .collect();
-    let note_folder_map: HashMap<i64, (bool, Option<i64>)> = db
-        .list_notes(filter)
+    let mut note_folder_map: HashMap<i64, (bool, Option<i64>)> = db
+        .list_notes(NoteFilter::All)
         .unwrap_or_default()
         .into_iter()
         .map(|n| (n.id, (n.is_locked, n.folder_id)))
         .collect();
+    if matches!(filter, NoteFilter::Trash) {
+        for n in db.list_notes(NoteFilter::Trash).unwrap_or_default() {
+            note_folder_map.insert(n.id, (n.is_locked, n.folder_id));
+        }
+    }
     let query = w.search_entry.text().to_string();
 
     let items: Vec<NoteRowItem> = if !query.trim().is_empty() {
-        db.search_notes(&query, matches!(filter, NoteFilter::Trash), 100)
+        let unlocked_notes_vec: Vec<i64> = unlocked_notes.iter().copied().collect();
+        let unlocked_folders_vec: Vec<i64> = unlocked_folders.iter().copied().collect();
+        db.search_notes_for_session(
+            &query,
+            matches!(filter, NoteFilter::Trash),
+            unlocked_notes_vec,
+            unlocked_folders_vec,
+            100,
+        )
             .unwrap_or_default()
             .into_iter()
             .map(|h| {
