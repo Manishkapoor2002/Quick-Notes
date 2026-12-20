@@ -197,6 +197,15 @@ pub fn rich_doc_to_plain_text(title: &str, doc: &RichDoc) -> String {
 
 /// Parses Markdown (or plain text) into `(title, RichDoc)`.
 pub fn markdown_to_rich_doc(raw: &str) -> (String, RichDoc) {
+    markdown_to_rich_doc_inner(raw, true)
+}
+
+/// Parses Markdown body content into `RichDoc` without stripping a leading `# Heading` as title.
+pub fn markdown_body_to_rich_doc(raw: &str) -> RichDoc {
+    markdown_to_rich_doc_inner(raw, false).1
+}
+
+fn markdown_to_rich_doc_inner(raw: &str, extract_leading_h1_title: bool) -> (String, RichDoc) {
     let mut lines = raw.lines().peekable();
     let mut title = String::new();
 
@@ -271,7 +280,7 @@ pub fn markdown_to_rich_doc(raw: &str) -> (String, RichDoc) {
                 ..Default::default()
             });
         } else if let Some(rest) = trimmed.strip_prefix("# ") {
-            if title.is_empty() && blocks.is_empty() {
+            if extract_leading_h1_title && title.is_empty() && blocks.is_empty() {
                 title = rest.trim().to_string();
                 continue;
             }

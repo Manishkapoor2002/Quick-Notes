@@ -12,10 +12,14 @@ const TAG_FIND_CURRENT: &str = "find-current";
 pub struct FindBar {
     pub revealer: gtk4::Revealer,
     entry: gtk4::SearchEntry,
+    replace_entry: gtk4::Entry,
+    replace_btn: gtk4::Button,
+    replace_all_btn: gtk4::Button,
     count_lbl: gtk4::Label,
     case_btn: gtk4::ToggleButton,
     word_btn: gtk4::ToggleButton,
     text_view: gtk4::TextView,
+    on_changed: Rc<dyn Fn()>,
     matches: Rc<RefCell<Vec<(i32, i32)>>>,
     current_idx: Rc<RefCell<Option<usize>>>,
 }
@@ -34,6 +38,9 @@ impl FindBar {
     }
 
     pub fn refresh(&self) {
+        let editable = self.text_view.is_editable();
+        self.replace_btn.set_sensitive(editable);
+        self.replace_all_btn.set_sensitive(editable);
         if !self.revealer.reveals_child() {
             return;
         }
@@ -109,9 +116,53 @@ impl FindBar {
             buf.remove_tag_by_name(TAG_FIND_CURRENT, &s, &e);
         }
     }
+
+    fn replace_current(&self) {
+        if !self.text_view.is_editable() {
+            return;
+        }
+        let Some(idx) = *self.current_idx.borrow() else {
+            return;
+        };
+        let Some(&(s, e)) = self.matches.borrow().get(idx) else {
+            return;
+        };
+        let repl = self.replace_entry.text().to_string();
+        let buf = self.text_view.buffer();
+        buf.begin_user_action();
+        let mut si = buf.iter_at_offset(s);
+        let mut ei = buf.iter_at_offset(e);
+        buf.delete(&mut si, &mut ei);
+        buf.insert(&mut si, &repl);
+        buf.end_user_action();
+        (self.on_changed)();
+        self.refresh();
+    }
+
+    fn replace_all(&self) {
+        if !self.text_view.is_editable() {
+            return;
+        }
+        let ranges = self.matches.borrow().clone();
+        if ranges.is_empty() {
+            return;
+        }
+        let repl = self.replace_entry.text().to_string();
+        let buf = self.text_view.buffer();
+        buf.begin_user_action();
+        for &(s, e) in ranges.iter().rev() {
+            let mut si = buf.iter_at_offset(s);
+            let mut ei = buf.iter_at_offset(e);
+            buf.delete(&mut si, &mut ei);
+            buf.insert(&mut si, &repl);
+        }
+        buf.end_user_action();
+        (self.on_changed)();
+        self.refresh();
+    }
 }
 
-pub fn build_find_bar(text_view: &gtk4::TextView) -> FindBar {
+pub fn build_find_bar(text_view: &gtk4::TextView, on_changed: Rc<dyn Fn()>) -> FindBar {
     let entry = gtk4::SearchEntry::builder()
         .placeholder_text("Find in note… (Ctrl+F)")
         .hexpand(true)
@@ -151,10 +202,6 @@ pub fn build_find_bar(text_view: &gtk4::TextView) -> FindBar {
     let hbox = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
         .spacing(4)
-        .margin_start(12)
-        .margin_end(12)
-        .margin_top(4)
-        .margin_bottom(4)
         .build();
     hbox.append(&entry);
     hbox.append(&count_lbl);
@@ -164,21 +211,71 @@ pub fn build_find_bar(text_view: &gtk4::TextView) -> FindBar {
     hbox.append(&word_btn);
     hbox.append(&close_btn);
 
+    let replace_entry = gtk4::Entry::builder()
+        .placeholder_text("Replace with…")
+        .hexpand(true)
+        .build();
+    let replace_btn = gtk4::Button::builder()
+        .label("Replace")
+        .tooltip_text("Replace current match")
+        .css_classes(["flat"])
+        .build();
+    let replace_all_btn = gtk4::Button::builder()
+        .label("Replace All")
+        .tooltip_text("Replace all matches in this note")
+        .css_classes(["flat"])
+        .build();
+    let rbox = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(4)
+        .build();
+    rbox.append(&replace_entry);
+    rbox.append(&replace_btn);
+    rbox.append(&replace_all_btn);
+
+    let vbox = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(4)
+        .margin_start(12)
+        .margin_end(12)
+        .margin_top(4)
+        .margin_bottom(4)
+        .build();
+    vbox.append(&hbox);
+    vbox.append(&rbox);
+
     let revealer = gtk4::Revealer::builder()
         .reveal_child(false)
-        .child(&hbox)
+        .child(&vbox)
         .build();
 
     let fb = FindBar {
         revealer,
         entry: entry.clone(),
+        replace_entry: replace_entry.clone(),
+        replace_btn: replace_btn.clone(),
+        replace_all_btn: replace_all_btn.clone(),
         count_lbl,
         case_btn: case_btn.clone(),
         word_btn: word_btn.clone(),
         text_view: text_view.clone(),
+        on_changed,
         matches: Rc::new(RefCell::new(Vec::new())),
         current_idx: Rc::new(RefCell::new(None)),
     };
+
+    {
+        let fb_c = fb.clone();
+        replace_btn.connect_clicked(move |_| fb_c.replace_current());
+    }
+    {
+        let fb_c = fb.clone();
+        replace_all_btn.connect_clicked(move |_| fb_c.replace_all());
+    }
+    {
+        let fb_c = fb.clone();
+        replace_entry.connect_activate(move |_| fb_c.replace_current());
+    }
 
     {
         let fb_c = fb.clone();
