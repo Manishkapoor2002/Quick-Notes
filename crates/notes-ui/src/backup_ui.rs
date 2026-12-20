@@ -5,8 +5,32 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk4::prelude::*;
 use libadwaita as adw;
-use notes_core::BackupPolicy;
+use notes_core::{BackupPolicy, NoteFilter};
 use notes_db::{BackupTier, DbHandle};
+use notes_desktop::auth::verify_system_password_async;
+
+fn db_has_locked_items(db: &DbHandle) -> bool {
+    if db
+        .list_folders()
+        .unwrap_or_default()
+        .into_iter()
+        .any(|f| f.is_locked)
+    {
+        return true;
+    }
+    if db
+        .list_notes(NoteFilter::All)
+        .unwrap_or_default()
+        .into_iter()
+        .any(|n| n.is_locked)
+    {
+        return true;
+    }
+    db.list_notes(NoteFilter::Trash)
+        .unwrap_or_default()
+        .into_iter()
+        .any(|n| n.is_locked)
+}
 
 /// Loads `BackupPolicy` from `app_settings`, falling back to defaults.
 pub fn load_backup_policy(db: &DbHandle) -> BackupPolicy {
@@ -117,22 +141,37 @@ pub fn build_backups_preferences_page(
         let db_c = db.clone();
         let dir_row_c = dir_row.clone();
         choose_dir_btn.connect_clicked(move |_| {
-            let dialog = gtk4::FileDialog::builder()
-                .title("Select Backup Directory")
-                .build();
+            let win_d = win.clone();
             let p2 = p.clone();
             let db2 = db_c.clone();
             let row2 = dir_row_c.clone();
-            dialog.select_folder(Some(&win), None::<&gtk4::gio::Cancellable>, move |res| {
-                if let Ok(file) = res {
-                    if let Some(path) = file.path() {
-                        let s = path.to_string_lossy().to_string();
-                        row2.set_subtitle(&s);
-                        p2.borrow_mut().backup_dir = Some(s);
-                        save_backup_policy(&db2, &p2.borrow());
+            let open_picker = move || {
+                let dialog = gtk4::FileDialog::builder()
+                    .title("Select Backup Directory")
+                    .build();
+                let p3 = p2.clone();
+                let db3 = db2.clone();
+                let row3 = row2.clone();
+                dialog.select_folder(Some(&win_d), None::<&gtk4::gio::Cancellable>, move |res| {
+                    if let Ok(file) = res {
+                        if let Some(path) = file.path() {
+                            let s = path.to_string_lossy().to_string();
+                            row3.set_subtitle(&s);
+                            p3.borrow_mut().backup_dir = Some(s);
+                            save_backup_policy(&db3, &p3.borrow());
+                        }
                     }
-                }
-            });
+                });
+            };
+            if db_has_locked_items(&db_c) {
+                verify_system_password_async(move |res| {
+                    if res.is_ok() {
+                        open_picker();
+                    }
+                });
+            } else {
+                open_picker();
+            }
         });
     }
     policy_group.add(&dir_row);
@@ -218,8 +257,15 @@ pub fn build_backups_preferences_page(
                     let p_exec = path_r.clone();
                     let on_res2 = on_res.clone();
                     confirm.connect_response(None, move |_, resp| {
-                        if resp == "restore" && db_exec.restore_from_backup(&p_exec).is_ok() {
-                            on_res2();
+                        if resp == "restore" {
+                            let db_auth = db_exec.clone();
+                            let p_auth = p_exec.clone();
+                            let on_res_auth = on_res2.clone();
+                            verify_system_password_async(move |res| {
+                                if res.is_ok() && db_auth.restore_from_backup(&p_auth).is_ok() {
+                                    on_res_auth();
+                                }
+                            });
                         }
                     });
                     confirm.present(Some(&win_r));
@@ -238,9 +284,23 @@ pub fn build_backups_preferences_page(
         let p_b = policy.clone();
         let ref_b = refresh_history.clone();
         backup_now_btn.connect_clicked(move |_| {
-            let pol = p_b.borrow().clone();
-            let _ = db_b.backup_interval_now(pol);
-            ref_b();
+            let db_exec = db_b.clone();
+            let p_exec = p_b.clone();
+            let ref_exec = ref_b.clone();
+            let run_backup = move || {
+                let pol = p_exec.borrow().clone();
+                let _ = db_exec.backup_interval_now(pol);
+                ref_exec();
+            };
+            if db_has_locked_items(&db_b) {
+                verify_system_password_async(move |res| {
+                    if res.is_ok() {
+                        run_backup();
+                    }
+                });
+            } else {
+                run_backup();
+            }
         });
     }
 

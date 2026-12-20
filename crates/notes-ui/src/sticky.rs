@@ -26,6 +26,14 @@ impl StickyManager {
         Self::default()
     }
 
+    /// Closes all currently open detached sticky windows.
+    pub fn close_all(&self) {
+        let open: Vec<adw::Window> = self.windows.borrow_mut().drain().map(|(_, w)| w).collect();
+        for w in open {
+            w.close();
+        }
+    }
+
     /// Creates a brand-new sticky note and opens it in a detached window.
     pub fn create_and_open_new(&self, app: &adw::Application, db: &DbHandle, bus: &SyncBus) {
         if let Ok(note) = db.create_note(NewNote {
