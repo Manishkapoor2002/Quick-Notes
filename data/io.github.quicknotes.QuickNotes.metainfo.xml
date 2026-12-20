@@ -5,11 +5,30 @@
   <project_license>GPL-3.0-or-later</project_license>
   <name>Quick Notes</name>
   <summary>Fast, offline-first, zero-AI sticky and rich-text notes for Linux</summary>
+  <developer id="io.github.manishkapoor2002">
+    <name>Manish Kapoor</name>
+  </developer>
+  <url type="homepage">https://github.com/Manishkapoor2002/Quick-Notes</url>
+  <url type="bugtracker">https://github.com/Manishkapoor2002/Quick-Notes/issues</url>
+  <url type="vcs-browser">https://github.com/Manishkapoor2002/Quick-Notes</url>
+  <categories>
+    <category>Utility</category>
+    <category>TextEditor</category>
+  </categories>
+  <branding>
+    <color type="primary" scheme_preference="light">#e95420</color>
+    <color type="primary" scheme_preference="dark">#c34113</color>
+  </branding>
   <description>
     <p>
-      Quick Notes combines the instant visual utility of sticky notes with structured folders,
-      tags, interactive checklists, full-text SQLite FTS5 search, and verified local backups.
-      Strictly offline-first and zero-AI.
+      Quick Notes provides floating sticky windows and a structured three-pane workspace
+      with folders, counted tags, interactive checklists, full-text SQLite FTS5 search,
+      rich-text and Markdown split editing, editable tables, revision history, and
+      verified local backups.
+    </p>
+    <p>
+      All data is stored locally under user-only XDG directories with zero network requests
+      and zero AI features.
     </p>
   </description>
   <launchable type="desktop-id">io.github.quicknotes.QuickNotes.desktop</launchable>
@@ -18,7 +37,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
-    <release version="1.0.0" date="2026-12-20" />
+    <release version="1.0.0" date="2026-12-20">
+      <description>
+        <p>First major release with cross-distribution Linux packaging, tag management with note counts, Rich/MD/Split editing, verified backups, and security hardening.</p>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-12-20" />
     <release version="0.2.0" date="2026-12-20" />
     <release version="0.1.0" date="2026-12-19" />
