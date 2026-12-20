@@ -34,7 +34,7 @@ pub enum SyncEvent {
     },
 }
 
-type Listener = Box<dyn Fn(&SyncEvent)>;
+type Listener = Rc<dyn Fn(&SyncEvent)>;
 
 /// Lightweight, single-threaded Relm4/GTK message bus for multi-window synchronization.
 #[derive(Clone, Default)]
@@ -63,7 +63,7 @@ impl SyncBus {
         let mut inner = self.inner.borrow_mut();
         inner.next_id += 1;
         let id = inner.next_id;
-        inner.listeners.insert(id, Box::new(listener));
+        inner.listeners.insert(id, Rc::new(listener));
         id
     }
 
@@ -72,13 +72,11 @@ impl SyncBus {
     }
 
     pub fn publish(&self, event: SyncEvent) {
-        // Clone keys first so listeners can safely unsubscribe during dispatch.
-        let ids: Vec<u64> = self.inner.borrow().listeners.keys().copied().collect();
-        for id in ids {
-            let inner = self.inner.borrow();
-            if let Some(cb) = inner.listeners.get(&id) {
-                cb(&event);
-            }
+        // Snapshot listener Rc handles and drop the RefCell borrow before invoking callbacks
+        // so listeners can safely subscribe/unsubscribe/publish re-entrantly.
+        let callbacks: Vec<Listener> = self.inner.borrow().listeners.values().cloned().collect();
+        for cb in callbacks {
+            cb(&event);
         }
     }
 }
