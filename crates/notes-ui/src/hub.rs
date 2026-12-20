@@ -107,7 +107,10 @@ pub fn build_main_hub(
         .build();
 
     // --- Left Sidebar ---
-    let sidebar_header = adw::HeaderBar::new();
+    let sidebar_header = adw::HeaderBar::builder()
+        .show_start_title_buttons(false)
+        .show_end_title_buttons(false)
+        .build();
     let new_folder_btn = gtk4::Button::builder()
         .icon_name("folder-new-symbolic")
         .tooltip_text("New Folder")
@@ -173,7 +176,10 @@ pub fn build_main_hub(
         .build();
 
     // --- Middle Column (Note List) ---
-    let list_header = adw::HeaderBar::new();
+    let list_header = adw::HeaderBar::builder()
+        .show_start_title_buttons(false)
+        .show_end_title_buttons(false)
+        .build();
     let new_note_btn = gtk4::Button::builder()
         .icon_name("list-add-symbolic")
         .tooltip_text("New Note (Ctrl+N)")
@@ -258,7 +264,9 @@ pub fn build_main_hub(
     list_pane_wrap.append(&list_box);
 
     // --- Right Pane (Editor) ---
-    let editor_header = adw::HeaderBar::new();
+    let editor_header = adw::HeaderBar::builder()
+        .show_start_title_buttons(false)
+        .build();
     let pin_btn = gtk4::ToggleButton::builder()
         .icon_name("view-pin-symbolic")
         .tooltip_text("Pin Note")
