@@ -2009,11 +2009,8 @@ fn switch_section_filter(state: &Rc<RefCell<HubState>>, w: &HubWidgets, filter: 
     }
     w.empty_trash_btn.set_visible(matches!(filter, NoteFilter::Trash));
     refresh_notes_list(state, w);
-    if let Some(first_row) = w.notes_list.row_at_index(0) {
-        w.notes_list.select_row(Some(&first_row));
-    } else {
-        clear_editor_to_empty(state, w);
-    }
+    w.notes_list.unselect_all();
+    clear_editor_to_empty(state, w);
 }
 
 fn build_note_card_row(
