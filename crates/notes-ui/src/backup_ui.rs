@@ -3,13 +3,14 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use adw::prelude::*;
+use chrono::{Local, TimeZone};
 use gtk4::prelude::*;
 use libadwaita as adw;
 use notes_core::{BackupPolicy, NoteFilter};
-use notes_db::{BackupTier, DbHandle};
+use notes_db::{BackupTier, DbHandle, inspect_backup_summary};
 use notes_desktop::auth::verify_system_password_async;
 
-use crate::history_ui::show_folder_history_dialog;
+use crate::history_ui::{show_folder_history_dialog, show_note_history_dialog};
 
 fn db_has_locked_items(db: &DbHandle) -> bool {
     if db
@@ -232,10 +233,49 @@ pub fn build_backups_preferences_page(
                     .and_then(|n| n.to_str())
                     .unwrap_or("backup.db");
                 let size_kb = (entry.size_bytes as f64) / 1024.0;
+                let local_ts = Local
+                    .timestamp_opt(entry.modified_unix, 0)
+                    .single()
+                    .map(|dt| dt.format("%b %d, %Y %I:%M %p").to_string())
+                    .unwrap_or_else(|| name.to_string());
+                let summary_opt = inspect_backup_summary(&entry.path).ok();
+                let counts_str = match &summary_opt {
+                    Some((nc, fc, _)) => format!(" • {nc} notes • {fc} folders"),
+                    None => String::new(),
+                };
                 let row = adw::ActionRow::builder()
-                    .title(name)
-                    .subtitle(&format!("{tier_lbl} • {size_kb:.1} KiB • Verified"))
+                    .title(&format!("{local_ts} — {name}"))
+                    .subtitle(&format!("{tier_lbl} • {size_kb:.1} KiB{counts_str} • Verified"))
                     .build();
+
+                if let Some((nc, fc, titles)) = summary_opt {
+                    let preview_btn = gtk4::Button::builder()
+                        .label("Preview")
+                        .tooltip_text("View notes stored inside this backup")
+                        .valign(gtk4::Align::Center)
+                        .build();
+                    let win_p = parent_win.clone();
+                    let title_p = format!("Backup Preview ({local_ts})");
+                    preview_btn.connect_clicked(move |_| {
+                        let mut body = format!("{nc} active notes across {fc} folders:\n\n");
+                        for (t, locked) in &titles {
+                            if *locked {
+                                body.push_str(&format!("• 🔒 {t}\n"));
+                            } else {
+                                body.push_str(&format!("• {t}\n"));
+                            }
+                        }
+                        let dlg = adw::AlertDialog::builder()
+                            .heading(&title_p)
+                            .body(&body)
+                            .build();
+                        dlg.add_response("close", "Close");
+                        dlg.set_default_response(Some("close"));
+                        dlg.set_close_response("close");
+                        dlg.present(Some(&win_p));
+                    });
+                    row.add_suffix(&preview_btn);
+                }
 
                 let restore_btn = gtk4::Button::builder()
                     .label("Restore")
@@ -333,6 +373,65 @@ pub fn build_backups_preferences_page(
     }
     folder_hist_row.add_suffix(&open_folder_hist_btn);
     versions_group.add(&folder_hist_row);
+
+    let note_hist_row = adw::ActionRow::builder()
+        .title("Note Version History")
+        .subtitle("Browse, preview, compare diffs, or restore previous versions of any note")
+        .build();
+    let open_note_hist_btn = gtk4::Button::builder()
+        .label("Browse Notes…")
+        .tooltip_text("Choose a note to view its version history")
+        .valign(gtk4::Align::Center)
+        .build();
+    {
+        let win_nh = parent_win.clone();
+        let db_nh = db.clone();
+        let on_res_nh = on_restored.clone();
+        open_note_hist_btn.connect_clicked(move |_| {
+            let notes = db_nh.list_notes(NoteFilter::All).unwrap_or_default();
+            let unlocked_notes: Vec<_> = notes.into_iter().filter(|n| !n.is_locked).collect();
+            let dlg = adw::Dialog::builder()
+                .title("Select Note for Version History")
+                .content_width(440)
+                .content_height(380)
+                .build();
+            let lb = gtk4::ListBox::builder()
+                .selection_mode(gtk4::SelectionMode::None)
+                .css_classes(["boxed-list"])
+                .margin_start(16)
+                .margin_end(16)
+                .margin_top(12)
+                .margin_bottom(12)
+                .build();
+            for n in unlocked_notes {
+                let t = if n.title.trim().is_empty() {
+                    "Untitled Note"
+                } else {
+                    n.title.trim()
+                };
+                let r = adw::ActionRow::builder().title(t).activatable(true).build();
+                let win_c = win_nh.clone();
+                let db_c = db_nh.clone();
+                let on_res_c = on_res_nh.clone();
+                let dlg_c = dlg.clone();
+                let nid = n.id;
+                r.connect_activated(move |_| {
+                    dlg_c.close();
+                    show_note_history_dialog(&win_c, db_c.clone(), nid, false, on_res_c.clone());
+                });
+                lb.append(&r);
+            }
+            let scroll = gtk4::ScrolledWindow::builder().vexpand(true).child(&lb).build();
+            let tb = adw::ToolbarView::new();
+            tb.add_top_bar(&adw::HeaderBar::new());
+            tb.set_content(Some(&scroll));
+            dlg.set_child(Some(&tb));
+            dlg.present(Some(&win_nh));
+        });
+    }
+    note_hist_row.add_suffix(&open_note_hist_btn);
+    versions_group.add(&note_hist_row);
+
     page.add(&versions_group);
 
     page
