@@ -1363,20 +1363,21 @@ fn schedule_debounced_save(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
     let buf = w.text_view.buffer();
     let doc = extract_rich_doc(&buf);
 
-    {
+    let (bus, src) = {
         let mut s = state.borrow_mut();
         s.dirty_note = Some((note_id, title.clone(), doc.clone()));
         let src = s.hub_source_id;
-        s.bus.publish(SyncEvent::NoteContentUpdated {
-            note_id,
-            title,
-            doc,
-            source_id: src,
-        });
-        if let Some(src) = s.debounce_source.take() {
-            src.remove();
+        if let Some(deb_src) = s.debounce_source.take() {
+            deb_src.remove();
         }
-    }
+        (s.bus.clone(), src)
+    };
+    bus.publish(SyncEvent::NoteContentUpdated {
+        note_id,
+        title,
+        doc,
+        source_id: src,
+    });
 
     let state_clone = state.clone();
     let w_clone = w.clone();
