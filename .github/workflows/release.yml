@@ -112,7 +112,7 @@ jobs:
             packaging/arch/PKGBUILD packaging/arch/.SRCINFO \
             packaging/rpm/quicknotes.spec data/io.github.quicknotes.QuickNotes.yml > SHA256SUMS
       - name: Publish Release Assets
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626b8d85266b0e65 # v2
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           files: |
             artifacts/quicknotes-deb/*.deb

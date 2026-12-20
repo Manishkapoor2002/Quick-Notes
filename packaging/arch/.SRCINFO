@@ -15,6 +15,6 @@ pkgbase = quicknotes
 	optdepends = xdg-desktop-portal: Wayland GlobalShortcuts and Background portals
 	optdepends = grim: Wayland screenshot capture fallback
 	source = quicknotes-1.0.0.tar.gz::https://github.com/Manishkapoor2002/Quick-Notes/archive/refs/tags/v1.0.0.tar.gz
-	sha256sums = SKIP
+	sha256sums = f33e637e7ac5d945d6d959815a90788b3ea9e5d74df5339cd06a0543eebdcc72
 
 pkgname = quicknotes
