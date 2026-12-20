@@ -55,6 +55,20 @@ impl StickyManager {
         let Ok(Some(note)) = db.get_note(note_id) else {
             return;
         };
+        if note.is_trashed || note.is_locked {
+            return;
+        }
+        if let Some(fid) = note.folder_id {
+            let folder_locked = db
+                .list_folders()
+                .unwrap_or_default()
+                .into_iter()
+                .find(|f| f.id == fid)
+                .is_some_and(|f| f.is_locked);
+            if folder_locked {
+                return;
+            }
+        }
 
         let _ = db.set_note_sticky_state(note.id, true, note.sticky_width, note.sticky_height);
 

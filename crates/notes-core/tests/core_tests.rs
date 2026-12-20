@@ -172,8 +172,32 @@ fn markdown_and_zip_export_import_roundtrip() {
         is_locked: false,
         created_at: 100,
     };
-    let count = export_notes_to_zip(&tmp, &[note], &[folder]).unwrap();
+    let count = export_notes_to_zip(&tmp, &[note.clone()], &[folder]).unwrap();
     assert_eq!(count, 1);
     assert!(tmp.exists());
+    let _ = std::fs::remove_file(&tmp);
+
+    // Locked notes and notes inside locked folders must be excluded from bulk ZIP export
+    let mut locked_note = note.clone();
+    locked_note.id = 2;
+    locked_note.is_locked = true;
+    let locked_folder = Folder {
+        id: 20,
+        name: "..".into(),
+        color_hex: None,
+        sort_order: 0,
+        is_locked: true,
+        created_at: 100,
+    };
+    let mut folder_locked_note = note;
+    folder_locked_note.id = 3;
+    folder_locked_note.folder_id = Some(20);
+    let locked_count = export_notes_to_zip(
+        &tmp,
+        &[locked_note, folder_locked_note],
+        &[locked_folder],
+    )
+    .unwrap();
+    assert_eq!(locked_count, 0);
     let _ = std::fs::remove_file(&tmp);
 }

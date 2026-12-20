@@ -77,12 +77,13 @@ struct HubWidgets {
     text_view: gtk4::TextView,
     pin_btn: gtk4::ToggleButton,
     lock_btn: gtk4::ToggleButton,
+    appearance_btn: gtk4::MenuButton,
+    add_tag_btn: gtk4::Button,
     popout_btn: gtk4::Button,
     unlock_note_btn: gtk4::Button,
     trash_btn: gtk4::Button,
     restore_btn: gtk4::Button,
     delete_perm_btn: gtk4::Button,
-    add_tag_btn: gtk4::Button,
     tags_wrap: gtk4::Box,
     theme_btn: gtk4::Button,
 }
@@ -436,12 +437,13 @@ pub fn build_main_hub(
         text_view: text_view.clone(),
         pin_btn,
         lock_btn,
+        appearance_btn: appearance_btn.clone(),
+        add_tag_btn,
         popout_btn,
         unlock_note_btn,
         trash_btn,
         restore_btn,
         delete_perm_btn,
-        add_tag_btn,
         tags_wrap,
         theme_btn,
     };
@@ -469,6 +471,11 @@ pub fn build_main_hub(
             Rc::new(move || s_get.borrow().selected_note_style.clone()),
             Rc::new(move |new_style| {
                 let (db, note_id, bus, src_id) = {
+                    let st = s_set.borrow();
+                    if is_selected_note_locked_ref(&st) {
+                        return;
+                    }
+                    drop(st);
                     let mut st = s_set.borrow_mut();
                     st.selected_note_style = new_style.clone();
                     (
@@ -672,7 +679,7 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                     s.hub_source_id,
                 )
             };
-            if is_loading {
+            if is_loading || is_selected_note_locked(&state) {
                 return;
             }
             if let Some(id) = note_id {
@@ -697,7 +704,7 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                 let s = state.borrow();
                 (s.db.clone(), s.selected_note_id, s.is_loading_note, s.bus.clone())
             };
-            if is_loading {
+            if is_loading || is_selected_note_locked(&state) {
                 return;
             }
             let Some(id) = note_id else { return };
@@ -759,6 +766,9 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
     {
         let state = state.clone();
         w.popout_btn.connect_clicked(move |_| {
+            if is_selected_note_locked(&state) {
+                return;
+            }
             let s = state.borrow();
             if let Some(note_id) = s.selected_note_id {
                 s.sticky_mgr.open_note(&s.app, &s.db, &s.bus, note_id);
@@ -771,6 +781,9 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         let state = state.clone();
         let wc = w.clone();
         w.trash_btn.connect_clicked(move |_| {
+            if is_selected_note_locked(&state) {
+                return;
+            }
             let (db, note_id, bus) = {
                 let s = state.borrow();
                 (s.db.clone(), s.selected_note_id, s.bus.clone())
@@ -789,6 +802,9 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         let state = state.clone();
         let wc = w.clone();
         w.restore_btn.connect_clicked(move |_| {
+            if is_selected_note_locked(&state) {
+                return;
+            }
             let (db, note_id) = {
                 let s = state.borrow();
                 (s.db.clone(), s.selected_note_id)
@@ -805,6 +821,9 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         let state = state.clone();
         let wc = w.clone();
         w.delete_perm_btn.connect_clicked(move |_| {
+            if is_selected_note_locked(&state) {
+                return;
+            }
             let (db, note_id) = {
                 let s = state.borrow();
                 (s.db.clone(), s.selected_note_id)
@@ -825,11 +844,32 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
             let state = state.clone();
             let wc = wc.clone();
             show_empty_trash_dialog(&win, move || {
-                let db = state.borrow().db.clone();
-                let _ = db.empty_trash();
-                state.borrow_mut().selected_note_id = None;
-                wc.editor_stack.set_visible_child_name("empty");
-                refresh_notes_list(&state, &wc);
+                let has_locked_trashed = {
+                    let s = state.borrow();
+                    let trashed = s.db.list_notes(NoteFilter::Trash).unwrap_or_default();
+                    let folders = s.db.list_folders().unwrap_or_default();
+                    trashed
+                        .iter()
+                        .any(|n| is_note_effectively_locked_ref(&s, n, &folders))
+                };
+                let perform_empty = |state: Rc<RefCell<HubState>>, wc: HubWidgets| {
+                    let db = state.borrow().db.clone();
+                    let _ = db.empty_trash();
+                    state.borrow_mut().selected_note_id = None;
+                    wc.editor_stack.set_visible_child_name("empty");
+                    refresh_notes_list(&state, &wc);
+                };
+                if has_locked_trashed {
+                    let state_auth = state.clone();
+                    let wc_auth = wc.clone();
+                    verify_system_password_async(move |res| {
+                        if res.is_ok() {
+                            perform_empty(state_auth, wc_auth);
+                        }
+                    });
+                } else {
+                    perform_empty(state.clone(), wc.clone());
+                }
             });
         });
     }
@@ -840,6 +880,9 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         let wc = w.clone();
         let win = w.window.clone();
         w.add_tag_btn.connect_clicked(move |_| {
+            if is_selected_note_locked(&state) {
+                return;
+            }
             let Some(note_id) = state.borrow().selected_note_id else {
                 return;
             };
@@ -907,6 +950,9 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         let pop = w.export_pop.clone();
         w.export_md_btn.connect_clicked(move |_| {
             pop.popdown();
+            if is_selected_note_locked(&state) {
+                return;
+            }
             let Some(note_id) = state.borrow().selected_note_id else {
                 return;
             };
@@ -935,6 +981,9 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         let pop = w.export_pop.clone();
         w.export_txt_btn.connect_clicked(move |_| {
             pop.popdown();
+            if is_selected_note_locked(&state) {
+                return;
+            }
             let Some(note_id) = state.borrow().selected_note_id else {
                 return;
             };
@@ -963,9 +1012,42 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         let pop = w.export_pop.clone();
         w.export_zip_btn.connect_clicked(move |_| {
             pop.popdown();
-            let db = state.borrow().db.clone();
-            let notes = db.list_notes(NoteFilter::All).unwrap_or_default();
-            let folders = db.list_folders().unwrap_or_default();
+            let (db, unlocked_notes, unlocked_folders) = {
+                let s = state.borrow();
+                (
+                    s.db.clone(),
+                    s.unlocked_notes.clone(),
+                    s.unlocked_folders.clone(),
+                )
+            };
+            let locked_folders: HashSet<i64> = db
+                .list_folders()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|f| f.is_locked && !unlocked_folders.contains(&f.id))
+                .map(|f| f.id)
+                .collect();
+            let notes: Vec<Note> = db
+                .list_notes(NoteFilter::All)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|n| {
+                    !(n.is_locked && !unlocked_notes.contains(&n.id))
+                        && !n.folder_id.is_some_and(|fid| locked_folders.contains(&fid))
+                })
+                .collect();
+            // Pass only unlocked folders so export_notes_to_zip does not re-filter session-unlocked ones
+            let folders: Vec<_> = db
+                .list_folders()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|mut f| {
+                    if unlocked_folders.contains(&f.id) {
+                        f.is_locked = false;
+                    }
+                    f
+                })
+                .collect();
             let dialog = gtk4::FileDialog::builder()
                 .title("Export All Notes (ZIP)")
                 .initial_name("quicknotes-export.zip")
@@ -1181,8 +1263,18 @@ fn load_note_into_editor(state: &Rc<RefCell<HubState>>, w: &HubWidgets, note_id:
     w.lock_btn.set_active(note.is_locked);
     w.pin_btn.set_active(note.is_pinned);
     w.popout_btn.set_sensitive(!effectively_locked && !note.is_trashed);
+    w.pin_btn.set_sensitive(!effectively_locked);
+    w.add_tag_btn.set_sensitive(!effectively_locked);
+    w.appearance_btn.set_sensitive(!effectively_locked);
+    w.trash_btn.set_sensitive(!effectively_locked);
+    w.restore_btn.set_sensitive(!effectively_locked);
+    w.delete_perm_btn.set_sensitive(!effectively_locked);
 
     if effectively_locked {
+        let in_trash = note.is_trashed;
+        w.trash_btn.set_visible(!in_trash);
+        w.restore_btn.set_visible(in_trash);
+        w.delete_perm_btn.set_visible(in_trash);
         w.title_entry.set_text("");
         w.text_view.buffer().set_text("");
         w.editor_stack.set_visible_child_name("locked");
@@ -1450,7 +1542,12 @@ fn build_note_card_row(
         let w_p = w.clone();
         let nid = item.id;
         let next_pinned = !item.is_pinned;
+        pin_card_btn.set_sensitive(!item.is_locked_effective);
+        let locked_card = item.is_locked_effective;
         pin_card_btn.connect_clicked(move |_| {
+            if locked_card {
+                return;
+            }
             let (db, bus, src_id) = {
                 let s = state_p.borrow();
                 (s.db.clone(), s.bus.clone(), s.hub_source_id)
@@ -1608,6 +1705,34 @@ fn refresh_note_tags(state: &Rc<RefCell<HubState>>, w: &HubWidgets, note_id: i64
             .build();
         w.tags_wrap.append(&pill);
     }
+}
+
+fn is_note_effectively_locked_ref(
+    state: &HubState,
+    note: &notes_core::Note,
+    folders: &[notes_core::Folder],
+) -> bool {
+    let note_locked = note.is_locked && !state.unlocked_notes.contains(&note.id);
+    let folder_locked = note.folder_id.map_or(false, |fid| {
+        folders.iter().any(|f| f.id == fid && f.is_locked)
+            && !state.unlocked_folders.contains(&fid)
+    });
+    note_locked || folder_locked
+}
+
+fn is_selected_note_locked_ref(state: &HubState) -> bool {
+    let Some(note_id) = state.selected_note_id else {
+        return false;
+    };
+    let Ok(Some(note)) = state.db.get_note(note_id) else {
+        return false;
+    };
+    let folders = state.db.list_folders().unwrap_or_default();
+    is_note_effectively_locked_ref(state, &note, &folders)
+}
+
+fn is_selected_note_locked(state: &Rc<RefCell<HubState>>) -> bool {
+    is_selected_note_locked_ref(&state.borrow())
 }
 
 
