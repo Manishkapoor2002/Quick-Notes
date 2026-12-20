@@ -1005,7 +1005,7 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                 let has_locked_trashed = {
                     let s = state.borrow();
                     let trashed = s.db.list_notes(NoteFilter::Trash).unwrap_or_default();
-                    let folders = s.db.list_folders().unwrap_or_default();
+                    let folders = list_all_folders(&s.db);
                     trashed
                         .iter()
                         .any(|n| is_note_effectively_locked_ref(&s, n, &folders))
@@ -1694,9 +1694,7 @@ fn load_note_into_editor(state: &Rc<RefCell<HubState>>, w: &HubWidgets, note_id:
     }
 
     let is_folder_locked = note.folder_id.is_some_and(|fid| {
-        let folder_locked = db
-            .list_folders()
-            .unwrap_or_default()
+        let folder_locked = list_all_folders(&db)
             .into_iter()
             .find(|f| f.id == fid)
             .is_some_and(|f| f.is_locked);
@@ -1926,9 +1924,7 @@ fn refresh_notes_list(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
             s.unlocked_folders.clone(),
         )
     };
-    let locked_folder_ids: HashSet<i64> = db
-        .list_folders()
-        .unwrap_or_default()
+    let locked_folder_ids: HashSet<i64> = list_all_folders(&db)
         .into_iter()
         .filter(|f| f.is_locked && !unlocked_folders.contains(&f.id))
         .map(|f| f.id)
@@ -2310,12 +2306,36 @@ fn build_trashed_folder_row(
         let state_r = state.clone();
         let w_r = w.clone();
         let fid = folder.id;
+        let is_locked = folder.is_locked;
         restore_btn.connect_clicked(move |_| {
-            let db = state_r.borrow().db.clone();
-            if db.set_folder_trashed(fid, false).is_ok() {
-                refresh_folders(&state_r, &w_r);
-                refresh_tags(&state_r, &w_r);
-                refresh_notes_list(&state_r, &w_r);
+            let any_locked_note = state_r
+                .borrow()
+                .db
+                .list_notes(NoteFilter::Trash)
+                .unwrap_or_default()
+                .into_iter()
+                .any(|n| n.folder_id == Some(fid) && n.is_locked);
+            fn perform_restore(st: Rc<RefCell<HubState>>, w_in: HubWidgets, fid: i64) {
+                let db = st.borrow().db.clone();
+                if db.set_folder_trashed(fid, false).is_ok() {
+                    refresh_folders(&st, &w_in);
+                    refresh_tags(&st, &w_in);
+                    refresh_notes_list(&st, &w_in);
+                }
+            }
+            if is_locked || any_locked_note {
+                let st_a = state_r.clone();
+                let w_a = w_r.clone();
+                let win_err = w_r.window.clone();
+                verify_system_password_async(move |res| {
+                    if res.is_ok() {
+                        perform_restore(st_a, w_a, fid);
+                    } else {
+                        show_auth_cancelled_dialog(&win_err);
+                    }
+                });
+            } else {
+                perform_restore(state_r.clone(), w_r.clone(), fid);
             }
         });
     }
@@ -2576,6 +2596,12 @@ fn is_note_effectively_locked_ref(
     note_locked || folder_locked
 }
 
+fn list_all_folders(db: &DbHandle) -> Vec<notes_core::Folder> {
+    let mut folders = db.list_folders().unwrap_or_default();
+    folders.extend(db.list_trashed_folders().unwrap_or_default());
+    folders
+}
+
 fn is_selected_note_locked_ref(state: &HubState) -> bool {
     let Some(note_id) = state.selected_note_id else {
         return false;
@@ -2583,7 +2609,7 @@ fn is_selected_note_locked_ref(state: &HubState) -> bool {
     let Ok(Some(note)) = state.db.get_note(note_id) else {
         return false;
     };
-    let folders = state.db.list_folders().unwrap_or_default();
+    let folders = list_all_folders(&state.db);
     is_note_effectively_locked_ref(state, &note, &folders)
 }
 

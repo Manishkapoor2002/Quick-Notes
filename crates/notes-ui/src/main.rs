@@ -18,7 +18,7 @@ use gtk4::gdk;
 use gtk4::gio;
 use gtk4::prelude::*;
 use libadwaita as adw;
-use notes_core::{AppTheme, BackupPolicy};
+use notes_core::AppTheme;
 use notes_db::DbActor;
 use notes_desktop::paths;
 use notes_desktop::shortcuts::{HotkeyStatus, register_quick_add_shortcut};
@@ -163,9 +163,21 @@ fn main() -> anyhow::Result<()> {
                     }
                     TrayAction::BackupNow => {
                         let db_b = db_t.clone();
-                        std::thread::spawn(move || {
-                            let _ = db_b.backup_interval_now(BackupPolicy::default());
-                        });
+                        let policy = backup_ui::load_backup_policy(&db_b);
+                        let run_backup = move || {
+                            std::thread::spawn(move || {
+                                let _ = db_b.backup_interval_now(policy);
+                            });
+                        };
+                        if backup_ui::db_has_locked_items(&db_t) {
+                            notes_desktop::auth::verify_system_password_async(move |res| {
+                                if res.is_ok() {
+                                    run_backup();
+                                }
+                            });
+                        } else {
+                            run_backup();
+                        }
                     }
                     TrayAction::Quit => {
                         *quit_t.borrow_mut() = true;

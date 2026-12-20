@@ -57,9 +57,7 @@ pub fn verify_backup_file(
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     #[cfg(feature = "encryption")]
     {
-        let key = crate::crypto::get_or_create_db_key()?;
-        let escaped_key = key.replace('\'', "''");
-        conn.execute_batch(&format!("PRAGMA key = '{escaped_key}';"))?;
+        crate::crypto::apply_db_key(&conn)?;
     }
 
     let integrity: String = conn.query_row("PRAGMA integrity_check;", [], |r| r.get(0))?;
@@ -104,9 +102,7 @@ pub fn inspect_backup_summary(path: &Path) -> Result<(i64, i64, Vec<(String, boo
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     #[cfg(feature = "encryption")]
     {
-        let key = crate::crypto::get_or_create_db_key()?;
-        let escaped_key = key.replace('\'', "''");
-        conn.execute_batch(&format!("PRAGMA key = '{escaped_key}';"))?;
+        crate::crypto::apply_db_key(&conn)?;
     }
 
     let note_count: i64 =
@@ -145,6 +141,10 @@ pub fn run_interval_backup(conn: &Connection, backup_root: &Path) -> Result<Path
 
     {
         let mut dst = Connection::open(&partial_path)?;
+        #[cfg(feature = "encryption")]
+        {
+            crate::crypto::apply_db_key(&dst)?;
+        }
         let backup = Backup::new(conn, &mut dst)?;
         backup.run_to_completion(100, Duration::from_millis(5), None)?;
     }
@@ -176,6 +176,18 @@ pub fn run_daily_snapshot(
 
     let live_count: i64 = conn.query_row("SELECT COUNT(*) FROM notes;", [], |r| r.get(0))?;
 
+    #[cfg(feature = "encryption")]
+    {
+        let mut dst = Connection::open(&partial_path)?;
+        crate::crypto::apply_db_key(&dst)?;
+        {
+            let backup = Backup::new(conn, &mut dst)?;
+            backup.run_to_completion(100, Duration::from_millis(5), None)?;
+        }
+        let uv: u32 = conn.query_row("PRAGMA user_version;", [], |r| r.get(0))?;
+        dst.pragma_update(None, "user_version", uv)?;
+    }
+    #[cfg(not(feature = "encryption"))]
     conn.execute("VACUUM INTO ?1", [partial_path.to_string_lossy().as_ref()])?;
 
     if let Err(err) = verify_backup_file(&partial_path, Some(live_count)) {

@@ -158,9 +158,7 @@ pub fn open_configured_connection(db_path: &Path) -> Result<Connection, DbError>
     let mut conn = Connection::open(db_path)?;
     #[cfg(feature = "encryption")]
     {
-        let key = crate::crypto::get_or_create_db_key()?;
-        let escaped_key = key.replace('\'', "''");
-        conn.execute_batch(&format!("PRAGMA key = '{escaped_key}';"))?;
+        crate::crypto::apply_db_key(&conn)?;
     }
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;

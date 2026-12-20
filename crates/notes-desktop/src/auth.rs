@@ -11,11 +11,35 @@ pub fn verify_system_password_async(on_result: impl FnOnce(Result<(), String>) +
     std::thread::Builder::new()
         .name("notes-polkit-auth".into())
         .spawn(move || {
-            let user = std::env::var("USER")
-                .or_else(|_| std::env::var("LOGNAME"))
+            if ashpd::is_sandboxed() {
+                let _ = tx.send(Err(
+                    "System password authentication is not available inside the Flatpak sandbox. Use the native .deb package for Polkit lock support.".into(),
+                ));
+                return;
+            }
+
+            let user = Command::new("/usr/bin/id")
+                .arg("-un")
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    std::env::var("USER")
+                        .or_else(|_| std::env::var("LOGNAME"))
+                        .ok()
+                        .filter(|s| !s.is_empty())
+                })
                 .unwrap_or_default();
 
-            let mut cmd = Command::new("pkexec");
+            let pkexec_bin = if std::path::Path::new("/usr/bin/pkexec").exists() {
+                "/usr/bin/pkexec"
+            } else {
+                "pkexec"
+            };
+            let mut cmd = Command::new(pkexec_bin);
             if !user.is_empty() {
                 cmd.arg("--user").arg(&user);
             }

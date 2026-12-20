@@ -12,11 +12,12 @@ use notes_desktop::auth::verify_system_password_async;
 
 use crate::history_ui::{show_folder_history_dialog, show_note_history_dialog};
 
-fn db_has_locked_items(db: &DbHandle) -> bool {
+pub fn db_has_locked_items(db: &DbHandle) -> bool {
     if db
         .list_folders()
         .unwrap_or_default()
         .into_iter()
+        .chain(db.list_trashed_folders().unwrap_or_default())
         .any(|f| f.is_locked)
     {
         return true;
@@ -445,8 +446,21 @@ pub fn build_backups_preferences_page(
         let db_nh = db.clone();
         let on_res_nh = on_restored.clone();
         open_note_hist_btn.connect_clicked(move |_| {
+            let locked_folders: std::collections::HashSet<i64> = db_nh
+                .list_folders()
+                .unwrap_or_default()
+                .into_iter()
+                .chain(db_nh.list_trashed_folders().unwrap_or_default())
+                .filter(|f| f.is_locked)
+                .map(|f| f.id)
+                .collect();
             let notes = db_nh.list_notes(NoteFilter::All).unwrap_or_default();
-            let unlocked_notes: Vec<_> = notes.into_iter().filter(|n| !n.is_locked).collect();
+            let unlocked_notes: Vec<_> = notes
+                .into_iter()
+                .filter(|n| {
+                    !n.is_locked && !n.folder_id.is_some_and(|fid| locked_folders.contains(&fid))
+                })
+                .collect();
             let dlg = adw::Dialog::builder()
                 .title("Select Note for Version History")
                 .content_width(440)

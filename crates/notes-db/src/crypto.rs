@@ -54,6 +54,16 @@ pub fn get_or_create_db_key() -> Result<Zeroizing<String>, DbError> {
     })
 }
 
+/// Applies the keyring master key to `conn` via SQLCipher `PRAGMA key`,
+/// keeping intermediate escaped/SQL strings wrapped in `Zeroizing`.
+pub fn apply_db_key(conn: &Connection) -> Result<(), DbError> {
+    let key = get_or_create_db_key()?;
+    let escaped_key = Zeroizing::new(key.replace('\'', "''"));
+    let sql = Zeroizing::new(format!("PRAGMA key = '{}';", escaped_key.as_str()));
+    conn.execute_batch(&sql)?;
+    Ok(())
+}
+
 /// Stores `key_hex` in the Ubuntu keyring via `oo7::Keyring::new()`.
 pub async fn store_key_in_keyring(key_hex: &str) -> Result<(), DbError> {
     let keyring = oo7::Keyring::new()
