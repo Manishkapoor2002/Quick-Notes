@@ -23,7 +23,7 @@ impl ksni::Tray for QuickNotesTray {
     }
 
     fn icon_name(&self) -> String {
-        "accessories-text-editor".into()
+        self.app_id.clone()
     }
 
     fn title(&self) -> String {
