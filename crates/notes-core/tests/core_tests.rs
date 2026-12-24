@@ -236,3 +236,23 @@ fn markdown_image_roundtrip_preserves_image_block() {
         Some("/home/user/.local/share/quicknotes/media/img-123.png")
     );
 }
+
+#[test]
+fn rich_doc_move_block_reorders_preserving_content() {
+    let mut doc = RichDoc {
+        version: notes_core::RICH_DOC_VERSION,
+        blocks: vec![
+            Block::paragraph("First"),
+            Block::checklist("Second", true),
+            Block::image("/tmp/a.png"),
+            Block::paragraph("Fourth"),
+        ],
+    };
+    assert!(doc.move_block(0, 2));
+    assert_eq!(doc.blocks[0].text, "Second");
+    assert_eq!(doc.blocks[1].block_type, BlockType::Image);
+    assert_eq!(doc.blocks[2].text, "First");
+    assert_eq!(doc.blocks[3].text, "Fourth");
+    assert!(!doc.move_block(1, 1));
+    assert!(!doc.move_block(0, 99));
+}

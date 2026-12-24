@@ -11,7 +11,7 @@ use crate::dialogs::{show_insert_link_dialog, show_insert_table_dialog};
 use crate::rich_codec::{
     DocUndoStack, TAG_BOLD, TAG_CODE, TAG_ITALIC, TAG_STRIKETHROUGH, TAG_UNDERLINE, UndoEntry,
     adjust_indent, apply_markdown_syntax_highlighting, clear_selection_fg_color,
-    clear_selection_formatting, get_or_create_color_tag, handle_editor_enter,
+    clear_selection_formatting, extract_rich_doc, get_or_create_color_tag, handle_editor_enter,
     insert_checklist_at_cursor, insert_image_at_cursor, insert_or_apply_hyperlink,
     insert_rich_doc_at_cursor, insert_table_at_cursor, load_rich_doc, restore_cursor_offset,
     set_current_line_heading, toggle_inline_tag, toggle_list_prefix,
@@ -492,6 +492,21 @@ pub fn build_formatting_bar(
     }
     bar.append(&md_btn);
 
+    // Drag-and-drop content block reordering
+    let reorder_btn = gtk4::Button::builder()
+        .icon_name("view-sort-ascending-symbolic")
+        .tooltip_text("Reorder / Drag-and-Drop Content Blocks")
+        .css_classes(["flat"])
+        .build();
+    {
+        let tv = text_view.clone();
+        let cb = on_checklist_toggled.clone();
+        reorder_btn.connect_clicked(move |_| {
+            show_reorder_blocks_dialog(&tv, cb.clone());
+        });
+    }
+    bar.append(&reorder_btn);
+
     // Clear formatting
     let clear_btn = gtk4::Button::builder()
         .icon_name("edit-clear-symbolic")
@@ -661,6 +676,247 @@ pub fn show_markdown_section_dialog(text_view: &gtk4::TextView, on_changed: Rc<d
     dlg.set_child(Some(&root));
     dlg.present();
     md_view.grab_focus();
+}
+
+/// Opens a drag-and-drop block reordering dialog preserving all formatting,
+/// checklists, tables, and image sizes when applying the new order.
+pub fn show_reorder_blocks_dialog(text_view: &gtk4::TextView, on_changed: Rc<dyn Fn()>) {
+    let doc = extract_rich_doc(&text_view.buffer());
+    if doc.blocks.len() <= 1 {
+        return;
+    }
+
+    let parent = text_view
+        .root()
+        .and_then(|r| r.downcast::<gtk4::Window>().ok());
+    let dlg = gtk4::Window::builder()
+        .title("Reorder Content Blocks")
+        .default_width(540)
+        .default_height(420)
+        .modal(true)
+        .build();
+    if let Some(win) = &parent {
+        dlg.set_transient_for(Some(win));
+    }
+
+    let working_doc = Rc::new(RefCell::new(doc));
+    let root = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(8)
+        .margin_start(12)
+        .margin_end(12)
+        .margin_top(12)
+        .margin_bottom(12)
+        .build();
+
+    let hint = gtk4::Label::builder()
+        .label("Drag rows using the handle or click ↑ / ↓ to reposition content blocks.")
+        .xalign(0.0)
+        .css_classes(["dim-label", "caption"])
+        .build();
+    root.append(&hint);
+
+    let list_box = gtk4::ListBox::builder()
+        .selection_mode(gtk4::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .build();
+    let scroll = gtk4::ScrolledWindow::builder()
+        .vexpand(true)
+        .hexpand(true)
+        .child(&list_box)
+        .build();
+    root.append(&scroll);
+
+    let rebuild_rows: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    let rebuild_impl = {
+        let lb = list_box.clone();
+        let wd = working_doc.clone();
+        let rb_ref = rebuild_rows.clone();
+        Rc::new(move || {
+            while let Some(child) = lb.first_child() {
+                lb.remove(&child);
+            }
+            let blocks = wd.borrow().blocks.clone();
+            let count = blocks.len();
+            for (idx, blk) in blocks.iter().enumerate() {
+                let row_box = gtk4::Box::builder()
+                    .orientation(gtk4::Orientation::Horizontal)
+                    .spacing(8)
+                    .margin_start(8)
+                    .margin_end(8)
+                    .margin_top(6)
+                    .margin_bottom(6)
+                    .build();
+
+                let handle = gtk4::Image::from_icon_name("list-drag-handle-symbolic");
+                handle.set_tooltip_text(Some("Drag to reorder"));
+                handle.add_css_class("dim-label");
+                row_box.append(&handle);
+
+                let kind_label = match blk.block_type {
+                    notes_core::BlockType::Heading => "Heading",
+                    notes_core::BlockType::Checklist => "Checklist",
+                    notes_core::BlockType::Bullet => "Bullet",
+                    notes_core::BlockType::Ordered => "Numbered",
+                    notes_core::BlockType::Code => "Code",
+                    notes_core::BlockType::Image => "Image",
+                    notes_core::BlockType::Table => "Table",
+                    notes_core::BlockType::Paragraph => "Text",
+                };
+                let badge = gtk4::Label::builder()
+                    .label(kind_label)
+                    .css_classes(["dim-label", "caption"])
+                    .width_chars(9)
+                    .xalign(0.0)
+                    .build();
+                row_box.append(&badge);
+
+                let preview = match blk.block_type {
+                    notes_core::BlockType::Image => blk
+                        .media_path
+                        .as_deref()
+                        .and_then(|p| std::path::Path::new(p).file_name())
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("Embedded image")
+                        .to_string(),
+                    notes_core::BlockType::Table => {
+                        let r = blk.table.as_ref().map(|t| t.rows.len()).unwrap_or(0);
+                        let c = blk
+                            .table
+                            .as_ref()
+                            .and_then(|t| t.rows.first())
+                            .map(|row| row.len())
+                            .unwrap_or(0);
+                        format!("Table ({r}×{c})")
+                    }
+                    _ => {
+                        let t = blk.text.trim();
+                        if t.is_empty() {
+                            "(empty line)".to_string()
+                        } else {
+                            t.chars().take(60).collect()
+                        }
+                    }
+                };
+                let title_lbl = gtk4::Label::builder()
+                    .label(&preview)
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .ellipsize(gtk4::pango::EllipsizeMode::End)
+                    .build();
+                row_box.append(&title_lbl);
+
+                let up_btn = gtk4::Button::builder()
+                    .icon_name("go-up-symbolic")
+                    .tooltip_text("Move Up")
+                    .sensitive(idx > 0)
+                    .css_classes(["flat", "circular"])
+                    .build();
+                let down_btn = gtk4::Button::builder()
+                    .icon_name("go-down-symbolic")
+                    .tooltip_text("Move Down")
+                    .sensitive(idx + 1 < count)
+                    .css_classes(["flat", "circular"])
+                    .build();
+                {
+                    let wd_c = wd.clone();
+                    let rb_c = rb_ref.clone();
+                    up_btn.connect_clicked(move |_| {
+                        if wd_c.borrow_mut().move_block(idx, idx.saturating_sub(1)) {
+                            if let Some(f) = rb_c.borrow().as_ref() {
+                                f();
+                            }
+                        }
+                    });
+                }
+                {
+                    let wd_c = wd.clone();
+                    let rb_c = rb_ref.clone();
+                    down_btn.connect_clicked(move |_| {
+                        if wd_c.borrow_mut().move_block(idx, idx + 1) {
+                            if let Some(f) = rb_c.borrow().as_ref() {
+                                f();
+                            }
+                        }
+                    });
+                }
+                row_box.append(&up_btn);
+                row_box.append(&down_btn);
+
+                let row = gtk4::ListBoxRow::builder()
+                    .child(&row_box)
+                    .activatable(false)
+                    .build();
+
+                // Native GTK4 drag-and-drop source & drop target
+                let drag_src = gtk4::DragSource::builder()
+                    .actions(gdk::DragAction::MOVE)
+                    .build();
+                drag_src.connect_prepare(move |_, _, _| {
+                    Some(gdk::ContentProvider::for_value(&(idx as i32).to_value()))
+                });
+                row.add_controller(drag_src);
+
+                let drop_target = gtk4::DropTarget::new(i32::static_type(), gdk::DragAction::MOVE);
+                {
+                    let wd_c = wd.clone();
+                    let rb_c = rb_ref.clone();
+                    drop_target.connect_drop(move |_, val, _, _| {
+                        let Ok(from_i32) = val.get::<i32>() else {
+                            return false;
+                        };
+                        let from = from_i32.max(0) as usize;
+                        if wd_c.borrow_mut().move_block(from, idx) {
+                            if let Some(f) = rb_c.borrow().as_ref() {
+                                f();
+                            }
+                            return true;
+                        }
+                        false
+                    });
+                }
+                row.add_controller(drop_target);
+
+                lb.append(&row);
+            }
+        })
+    };
+    *rebuild_rows.borrow_mut() = Some(rebuild_impl.clone());
+    rebuild_impl();
+
+    let actions = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(8)
+        .halign(gtk4::Align::End)
+        .build();
+    let cancel_btn = gtk4::Button::builder().label("Cancel").build();
+    let apply_btn = gtk4::Button::builder()
+        .label("Apply Order")
+        .css_classes(["suggested-action"])
+        .build();
+    {
+        let d = dlg.clone();
+        cancel_btn.connect_clicked(move |_| d.close());
+    }
+    {
+        let d = dlg.clone();
+        let wd = working_doc.clone();
+        let tv = text_view.clone();
+        let cb = on_changed.clone();
+        apply_btn.connect_clicked(move |_| {
+            let reordered = wd.borrow().clone();
+            load_rich_doc(&tv, &reordered, cb.clone());
+            cb();
+            d.close();
+            tv.grab_focus();
+        });
+    }
+    actions.append(&cancel_btn);
+    actions.append(&apply_btn);
+    root.append(&actions);
+
+    dlg.set_child(Some(&root));
+    dlg.present();
 }
 
 /// Loads customizable keyboard shortcuts from `app_settings`, falling back to defaults.
