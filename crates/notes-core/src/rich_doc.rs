@@ -120,6 +120,8 @@ pub struct Block {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_width: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<TableData>,
 }
 
