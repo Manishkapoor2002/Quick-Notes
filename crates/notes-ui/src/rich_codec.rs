@@ -1,7 +1,9 @@
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use gtk4::gdk;
+use gtk4::glib;
 use gtk4::glib::translate::IntoGlib;
 use gtk4::pango;
 use gtk4::prelude::*;
@@ -520,7 +522,14 @@ pub fn load_rich_doc(
             BlockType::Image => {
                 if let Some(path) = &block.media_path {
                     let mut iter = buf.end_iter();
-                    attach_image_widget(text_view, &buf, &mut iter, path);
+                    attach_image_widget(
+                        text_view,
+                        &buf,
+                        &mut iter,
+                        path,
+                        block.media_width,
+                        on_checklist_toggled.clone(),
+                    );
                     prefix_chars = 1;
                 }
             }
@@ -676,7 +685,14 @@ pub fn insert_rich_doc_at_cursor(
                 ordered_counter = 0;
                 if let Some(path) = &block.media_path {
                     let mut at = buf.iter_at_mark(&mark);
-                    attach_image_widget(text_view, &buf, &mut at, path);
+                    attach_image_widget(
+                        text_view,
+                        &buf,
+                        &mut at,
+                        path,
+                        block.media_width,
+                        on_checklist_toggled.clone(),
+                    );
                     prefix_chars = 1;
                 }
             }
@@ -794,12 +810,18 @@ pub fn extract_rich_doc(buf: &gtk4::TextBuffer) -> RichDoc {
         let mut prefix_chars = 0i32;
 
         let mut media_path = None;
+        let mut media_width = None;
         let mut table_data = None;
         if let Some(anchor) = line_start.child_anchor() {
             if let Some(widget) = anchor.widgets().first() {
-                if let Some(path) = widget.widget_name().strip_prefix("media:") {
+                if let Some(raw_media) = widget.widget_name().strip_prefix("media:") {
                     block_type = BlockType::Image;
-                    media_path = Some(path.to_string());
+                    if let Some((w_str, p)) = raw_media.split_once('|') {
+                        media_width = w_str.parse::<i32>().ok().map(|v| v.clamp(120, 1400));
+                        media_path = Some(p.to_string());
+                    } else {
+                        media_path = Some(raw_media.to_string());
+                    }
                     prefix_chars = 1;
                 } else if let Some(tid) = widget.widget_name().strip_prefix("table:") {
                     block_type = BlockType::Table;
@@ -873,6 +895,7 @@ pub fn extract_rich_doc(buf: &gtk4::TextBuffer) -> RichDoc {
             text,
             spans,
             media_path,
+            media_width,
             table: table_data,
         });
     }
@@ -1132,9 +1155,160 @@ pub fn insert_image_at_cursor(text_view: &gtk4::TextView, path: &std::path::Path
     if !iter.starts_line() {
         buf.insert(&mut iter, "\n");
     }
-    attach_image_widget(text_view, &buf, &mut iter, &path_str);
+    attach_image_widget(text_view, &buf, &mut iter, &path_str, None, Rc::new(|| {}));
     buf.insert(&mut iter, "\n");
     buf.end_user_action();
+}
+
+/// Opens a dedicated full-screen image viewer preserving aspect ratio with
+/// Zoom In, Zoom Out, Fit to Screen, and Esc-to-close while keeping editor state intact.
+pub fn show_fullscreen_image_viewer(text_view: &gtk4::TextView, path: &str) {
+    let parent = text_view
+        .root()
+        .and_then(|r| r.downcast::<gtk4::Window>().ok());
+    let Ok(texture) = gdk::Texture::from_filename(path) else {
+        return;
+    };
+    let orig_w = texture.width().max(1);
+    let orig_h = texture.height().max(1);
+
+    let win = gtk4::Window::builder()
+        .title("Image Viewer")
+        .modal(true)
+        .default_width(1100)
+        .default_height(720)
+        .build();
+    if let Some(p) = &parent {
+        win.set_transient_for(Some(p));
+    }
+    win.fullscreen();
+
+    let root = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .build();
+
+    let toolbar = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(6)
+        .halign(gtk4::Align::Center)
+        .margin_top(8)
+        .margin_bottom(8)
+        .build();
+    let zoom_out_btn = gtk4::Button::builder()
+        .icon_name("zoom-out-symbolic")
+        .tooltip_text("Zoom Out")
+        .build();
+    let fit_btn = gtk4::Button::builder()
+        .icon_name("zoom-fit-best-symbolic")
+        .label("Fit")
+        .tooltip_text("Fit to Screen")
+        .build();
+    let zoom_in_btn = gtk4::Button::builder()
+        .icon_name("zoom-in-symbolic")
+        .tooltip_text("Zoom In")
+        .build();
+    let zoom_lbl = gtk4::Label::builder().label("Fit").build();
+    let close_btn = gtk4::Button::builder()
+        .icon_name("window-close-symbolic")
+        .label("Close")
+        .tooltip_text("Exit Full Screen (Esc)")
+        .build();
+
+    toolbar.append(&zoom_out_btn);
+    toolbar.append(&fit_btn);
+    toolbar.append(&zoom_in_btn);
+    toolbar.append(&zoom_lbl);
+    toolbar.append(&close_btn);
+    root.append(&toolbar);
+
+    let pic = gtk4::Picture::for_paintable(&texture);
+    pic.set_content_fit(gtk4::ContentFit::Contain);
+    pic.set_can_shrink(true);
+    pic.set_halign(gtk4::Align::Center);
+    pic.set_valign(gtk4::Align::Center);
+
+    let scroll = gtk4::ScrolledWindow::builder()
+        .vexpand(true)
+        .hexpand(true)
+        .child(&pic)
+        .build();
+    root.append(&scroll);
+
+    let zoom_factor = Rc::new(RefCell::new(None::<f64>)); // None = Fit to Screen
+    let apply_zoom = {
+        let pic = pic.clone();
+        let zoom_lbl = zoom_lbl.clone();
+        let zf = zoom_factor.clone();
+        move || {
+            match *zf.borrow() {
+                None => {
+                    pic.set_can_shrink(true);
+                    pic.set_size_request(-1, -1);
+                    zoom_lbl.set_label("Fit");
+                }
+                Some(z) => {
+                    let w = ((orig_w as f64) * z).round().max(64.0) as i32;
+                    let h = ((orig_h as f64) * z).round().max(64.0) as i32;
+                    pic.set_can_shrink(false);
+                    pic.set_size_request(w, h);
+                    zoom_lbl.set_label(&format!("{}%", (z * 100.0).round() as i32));
+                }
+            }
+        }
+    };
+
+    {
+        let zf = zoom_factor.clone();
+        let az = apply_zoom.clone();
+        zoom_in_btn.connect_clicked(move |_| {
+            let next = zf.borrow().unwrap_or(1.0) * 1.25;
+            *zf.borrow_mut() = Some(next.min(5.0));
+            az();
+        });
+    }
+    {
+        let zf = zoom_factor.clone();
+        let az = apply_zoom.clone();
+        zoom_out_btn.connect_clicked(move |_| {
+            let next = zf.borrow().unwrap_or(1.0) / 1.25;
+            *zf.borrow_mut() = Some(next.max(0.1));
+            az();
+        });
+    }
+    {
+        let zf = zoom_factor.clone();
+        let az = apply_zoom.clone();
+        fit_btn.connect_clicked(move |_| {
+            *zf.borrow_mut() = None;
+            az();
+        });
+    }
+    {
+        let w = win.clone();
+        let tv = text_view.clone();
+        close_btn.connect_clicked(move |_| {
+            w.close();
+            tv.grab_focus();
+        });
+    }
+
+    let key_ctrl = gtk4::EventControllerKey::new();
+    {
+        let w = win.clone();
+        let tv = text_view.clone();
+        key_ctrl.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                w.close();
+                tv.grab_focus();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    win.add_controller(key_ctrl);
+
+    win.set_child(Some(&root));
+    win.present();
 }
 
 fn attach_image_widget(
@@ -1142,6 +1316,8 @@ fn attach_image_widget(
     buf: &gtk4::TextBuffer,
     iter: &mut gtk4::TextIter,
     path: &str,
+    initial_width: Option<i32>,
+    on_changed: Rc<dyn Fn()>,
 ) {
     let anchor = buf.create_child_anchor(iter);
     let is_confined_media = (|| {
@@ -1156,15 +1332,122 @@ fn attach_image_widget(
         text_view.add_child_at_anchor(&fallback, &anchor);
         return;
     }
+
+    let width_state = Rc::new(RefCell::new(initial_width.unwrap_or(340).clamp(120, 1400)));
+    let aspect_ratio = gdk::Texture::from_filename(path)
+        .ok()
+        .filter(|t| t.width() > 0 && t.height() > 0)
+        .map(|t| t.height() as f64 / t.width() as f64)
+        .unwrap_or(0.6);
+
+    let container = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(2)
+        .margin_top(6)
+        .margin_bottom(6)
+        .build();
+    container.set_widget_name(&format!("media:{}|{path}", *width_state.borrow()));
+
+    let controls = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(4)
+        .halign(gtk4::Align::Start)
+        .build();
+    let shrink_btn = gtk4::Button::builder()
+        .icon_name("list-remove-symbolic")
+        .tooltip_text("Resize Smaller")
+        .css_classes(["flat", "circular"])
+        .build();
+    let grow_btn = gtk4::Button::builder()
+        .icon_name("list-add-symbolic")
+        .tooltip_text("Resize Larger")
+        .css_classes(["flat", "circular"])
+        .build();
+    let fs_btn = gtk4::Button::builder()
+        .icon_name("view-fullscreen-symbolic")
+        .tooltip_text("View Full Screen")
+        .css_classes(["flat", "circular"])
+        .build();
+    let drag_handle = gtk4::Label::builder()
+        .label("⤡")
+        .tooltip_text("Drag to resize image")
+        .css_classes(["dim-label", "caption"])
+        .build();
+
+    controls.append(&shrink_btn);
+    controls.append(&grow_btn);
+    controls.append(&fs_btn);
+    controls.append(&drag_handle);
+
     let pic = gtk4::Picture::for_filename(path);
     pic.set_can_shrink(true);
     pic.set_content_fit(gtk4::ContentFit::Contain);
-    pic.set_size_request(340, 200);
-    pic.set_margin_top(6);
-    pic.set_margin_bottom(6);
-    pic.set_widget_name(&format!("media:{path}"));
+    let init_w = *width_state.borrow();
+    let init_h = ((init_w as f64) * aspect_ratio).round().max(60.0) as i32;
+    pic.set_size_request(init_w, init_h);
     pic.set_tooltip_text(Some(path));
-    text_view.add_child_at_anchor(&pic, &anchor);
+
+    let apply_size = {
+        let pic = pic.clone();
+        let container = container.clone();
+        let path_owned = path.to_string();
+        let on_changed = on_changed.clone();
+        move |new_w: i32| {
+            let w = new_w.clamp(120, 1400);
+            let h = ((w as f64) * aspect_ratio).round().max(60.0) as i32;
+            pic.set_size_request(w, h);
+            container.set_widget_name(&format!("media:{w}|{path_owned}"));
+            on_changed();
+        }
+    };
+
+    {
+        let ws = width_state.clone();
+        let ap = apply_size.clone();
+        shrink_btn.connect_clicked(move |_| {
+            let next = (*ws.borrow() - 60).clamp(120, 1400);
+            *ws.borrow_mut() = next;
+            ap(next);
+        });
+    }
+    {
+        let ws = width_state.clone();
+        let ap = apply_size.clone();
+        grow_btn.connect_clicked(move |_| {
+            let next = (*ws.borrow() + 60).clamp(120, 1400);
+            *ws.borrow_mut() = next;
+            ap(next);
+        });
+    }
+    {
+        let tv = text_view.clone();
+        let path_owned = path.to_string();
+        fs_btn.connect_clicked(move |_| {
+            show_fullscreen_image_viewer(&tv, &path_owned);
+        });
+    }
+    {
+        let drag = gtk4::GestureDrag::new();
+        let start_w = Rc::new(RefCell::new(init_w));
+        let ws = width_state.clone();
+        let sw = start_w.clone();
+        drag.connect_drag_begin(move |_, _, _| {
+            *sw.borrow_mut() = *ws.borrow();
+        });
+        let ws2 = width_state.clone();
+        let sw2 = start_w.clone();
+        let ap = apply_size.clone();
+        drag.connect_drag_update(move |_, dx, _| {
+            let next = (*sw2.borrow() + dx.round() as i32).clamp(120, 1400);
+            *ws2.borrow_mut() = next;
+            ap(next);
+        });
+        drag_handle.add_controller(drag);
+    }
+
+    container.append(&pic);
+    container.append(&controls);
+    text_view.add_child_at_anchor(&container, &anchor);
 }
 
 /// Inserts or removes interactive checklist items across the current line or all selected lines.
