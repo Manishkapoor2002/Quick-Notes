@@ -28,7 +28,7 @@ use crate::formatting_bar::{
     attach_editor_shortcuts, attach_undo_redo_shortcuts, build_formatting_bar, load_shortcut_config,
     matches_shortcut,
 };
-use crate::history_ui::{show_commit_note_dialog, show_note_history_dialog};
+use crate::history_ui::show_note_history_dialog;
 use crate::pdf_export::export_note_to_pdf;
 use crate::rich_codec::{
     DocUndoStack, UndoEntry, apply_markdown_syntax_highlighting, attach_link_click_handler,
@@ -112,10 +112,10 @@ struct HubWidgets {
     move_folder_pop_box: gtk4::Box,
     move_folder_pop: gtk4::Popover,
     history_btn: gtk4::Button,
-    commit_btn: gtk4::Button,
     appearance_btn: gtk4::MenuButton,
     add_tag_btn: gtk4::Button,
     popout_btn: gtk4::Button,
+    mode_pill: gtk4::Box,
     unlock_note_btn: gtk4::Button,
     trash_btn: gtk4::Button,
     restore_btn: gtk4::Button,
@@ -337,10 +337,12 @@ pub fn build_main_hub(
     let pin_btn = gtk4::ToggleButton::builder()
         .icon_name("view-pin-symbolic")
         .tooltip_text("Pin Note")
+        .visible(false)
         .build();
     let add_tag_btn = gtk4::Button::builder()
         .icon_name("tag-symbolic")
         .tooltip_text("Add Tag to Note")
+        .visible(false)
         .build();
     let move_folder_pop_box = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
@@ -350,33 +352,35 @@ pub fn build_main_hub(
         .child(&move_folder_pop_box)
         .build();
     let move_folder_btn = gtk4::MenuButton::builder()
-        .icon_name("folder-symbolic")
+        .icon_name("folder-drag-accept-symbolic")
         .tooltip_text("Move Note to Folder")
         .popover(&move_folder_pop)
+        .visible(false)
         .build();
     let history_btn = gtk4::Button::builder()
         .icon_name("document-open-recent-symbolic")
         .tooltip_text("Note Version History (Preview, Compare & Restore)")
-        .build();
-    let commit_btn = gtk4::Button::builder()
-        .icon_name("document-save-symbolic")
-        .tooltip_text("Commit Version (Ctrl+S)")
+        .visible(false)
         .build();
     let appearance_btn = gtk4::MenuButton::builder()
         .icon_name("color-select-symbolic")
         .tooltip_text("Note Appearance (Color, Font, Spacing)")
+        .visible(false)
         .build();
     let popout_btn = gtk4::Button::builder()
         .icon_name("window-new-symbolic")
         .tooltip_text("Pop Out as Sticky")
+        .visible(false)
         .build();
     let lock_btn = gtk4::ToggleButton::builder()
         .icon_name("changes-prevent-symbolic")
         .tooltip_text("Lock / Make Private (System Password)")
+        .visible(false)
         .build();
     let trash_btn = gtk4::Button::builder()
         .icon_name("user-trash-symbolic")
         .tooltip_text("Move to Trash")
+        .visible(false)
         .build();
     let restore_btn = gtk4::Button::builder()
         .icon_name("edit-undo-symbolic")
@@ -408,6 +412,7 @@ pub fn build_main_hub(
     let mode_pill = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
         .css_classes(["linked"])
+        .visible(false)
         .build();
     mode_pill.append(&rich_mode_btn);
     mode_pill.append(&md_raw_btn);
@@ -417,7 +422,6 @@ pub fn build_main_hub(
     editor_header.pack_start(&lock_btn);
     editor_header.pack_start(&move_folder_btn);
     editor_header.pack_start(&history_btn);
-    editor_header.pack_start(&commit_btn);
     editor_header.pack_start(&add_tag_btn);
     editor_header.pack_start(&appearance_btn);
     editor_header.pack_start(&popout_btn);
@@ -645,10 +649,10 @@ pub fn build_main_hub(
         move_folder_pop_box,
         move_folder_pop,
         history_btn,
-        commit_btn,
         appearance_btn: appearance_btn.clone(),
         add_tag_btn,
         popout_btn,
+        mode_pill,
         unlock_note_btn,
         trash_btn,
         restore_btn,
@@ -1235,33 +1239,7 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         });
     }
 
-    // Note Version History dialog & Commit Version (Ctrl+S)
-    {
-        let state = state.clone();
-        let wc = w.clone();
-        let win = w.window.clone();
-        w.commit_btn.connect_clicked(move |_| {
-            if is_selected_note_locked(&state) {
-                return;
-            }
-            flush_dirty_now(&state);
-            let (db, note_id) = {
-                let s = state.borrow();
-                (s.db.clone(), s.selected_note_id)
-            };
-            let Some(note_id) = note_id else { return };
-            let win_gtk: gtk4::Window = win.clone().upcast();
-            let toast_ov = wc.toast_overlay.clone();
-            show_commit_note_dialog(
-                &win_gtk,
-                db,
-                note_id,
-                Rc::new(move || {
-                    toast_ov.add_toast(adw::Toast::new("Version committed"));
-                }),
-            );
-        });
-    }
+    // Note Version History dialog
     {
         let state = state.clone();
         let wc = w.clone();
@@ -1728,7 +1706,7 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                 && !mods.contains(gdk::ModifierType::SHIFT_MASK)
                 && matches!(key, gdk::Key::s | gdk::Key::S)
             {
-                wc.commit_btn.emit_clicked();
+                flush_dirty_now(&state);
                 return glib::Propagation::Stop;
             }
             if mods.contains(gdk::ModifierType::CONTROL_MASK)
@@ -1910,11 +1888,11 @@ fn load_note_into_editor(state: &Rc<RefCell<HubState>>, w: &HubWidgets, note_id:
 
     w.lock_btn.set_active(note.is_locked);
     w.pin_btn.set_active(note.is_pinned);
+    set_editor_header_for_state(w, true, note.is_trashed);
     w.popout_btn.set_sensitive(!effectively_locked && !note.is_trashed);
     w.pin_btn.set_sensitive(!effectively_locked);
     w.move_folder_btn.set_sensitive(!effectively_locked && !note.is_trashed);
     w.history_btn.set_sensitive(!effectively_locked);
-    w.commit_btn.set_sensitive(!effectively_locked && !note.is_trashed);
     w.add_tag_btn.set_sensitive(!effectively_locked);
     w.appearance_btn.set_sensitive(!effectively_locked);
     w.trash_btn.set_sensitive(!effectively_locked);
@@ -1922,10 +1900,6 @@ fn load_note_into_editor(state: &Rc<RefCell<HubState>>, w: &HubWidgets, note_id:
     w.delete_perm_btn.set_sensitive(!effectively_locked);
 
     if effectively_locked {
-        let in_trash = note.is_trashed;
-        w.trash_btn.set_visible(!in_trash);
-        w.restore_btn.set_visible(in_trash);
-        w.delete_perm_btn.set_visible(in_trash);
         w.title_entry.set_text("");
         w.text_view.buffer().set_text("");
         w.editor_stack.set_visible_child_name("locked");
@@ -2260,12 +2234,31 @@ fn refresh_notes_list(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
     }
 }
 
+fn set_editor_header_for_state(w: &HubWidgets, has_note: bool, in_trash: bool) {
+    let show_active_note_actions = has_note && !in_trash;
+    let show_trash_actions = has_note && in_trash;
+
+    w.pin_btn.set_visible(show_active_note_actions);
+    w.lock_btn.set_visible(show_active_note_actions);
+    w.move_folder_btn.set_visible(show_active_note_actions);
+    w.history_btn.set_visible(show_active_note_actions);
+    w.add_tag_btn.set_visible(show_active_note_actions);
+    w.appearance_btn.set_visible(show_active_note_actions);
+    w.popout_btn.set_visible(show_active_note_actions);
+    w.mode_pill.set_visible(show_active_note_actions);
+    w.trash_btn.set_visible(show_active_note_actions);
+
+    w.restore_btn.set_visible(show_trash_actions);
+    w.delete_perm_btn.set_visible(show_trash_actions);
+}
+
 fn clear_editor_to_empty(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
     {
         let mut s = state.borrow_mut();
         s.is_loading_note = true;
         s.selected_note_id = None;
     }
+    set_editor_header_for_state(w, false, false);
     w.title_entry.set_text("");
     w.text_view.buffer().set_text("");
     w.editor_stack.set_visible_child_name("empty");
