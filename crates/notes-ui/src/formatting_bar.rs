@@ -13,8 +13,8 @@ use crate::rich_codec::{
     adjust_indent, apply_markdown_syntax_highlighting, clear_selection_fg_color,
     clear_selection_formatting, get_or_create_color_tag, handle_editor_enter,
     insert_checklist_at_cursor, insert_image_at_cursor, insert_or_apply_hyperlink,
-    insert_table_at_cursor, load_rich_doc, restore_cursor_offset, set_current_line_heading,
-    toggle_inline_tag, toggle_list_prefix,
+    insert_rich_doc_at_cursor, insert_table_at_cursor, load_rich_doc, restore_cursor_offset,
+    set_current_line_heading, toggle_inline_tag, toggle_list_prefix,
 };
 
 fn restore_undo_entry(
@@ -477,6 +477,21 @@ pub fn build_formatting_bar(
     }
     bar.append(&table_btn);
 
+    // Independent section-level Markdown tool
+    let md_btn = gtk4::Button::builder()
+        .label("MD")
+        .tooltip_text("Insert / Edit Markdown Section (Ctrl+Shift+M)")
+        .css_classes(["flat"])
+        .build();
+    {
+        let tv = text_view.clone();
+        let cb = on_checklist_toggled.clone();
+        md_btn.connect_clicked(move |_| {
+            show_markdown_section_dialog(&tv, cb.clone());
+        });
+    }
+    bar.append(&md_btn);
+
     // Clear formatting
     let clear_btn = gtk4::Button::builder()
         .icon_name("edit-clear-symbolic")
@@ -509,6 +524,143 @@ pub fn build_formatting_bar(
     bar.append(&emoji_btn);
 
     bar
+}
+
+/// Opens an independent section-level Markdown editor dialog with live preview.
+/// Pre-fills with the current selection (if any) and inserts/replaces only that section.
+pub fn show_markdown_section_dialog(text_view: &gtk4::TextView, on_changed: Rc<dyn Fn()>) {
+    let parent = text_view
+        .root()
+        .and_then(|r| r.downcast::<gtk4::Window>().ok());
+    let has_selection = text_view.buffer().selection_bounds().is_some();
+    let initial_md = text_view
+        .buffer()
+        .selection_bounds()
+        .map(|(s, e)| text_view.buffer().text(&s, &e, false).to_string())
+        .unwrap_or_default();
+
+    let dlg = gtk4::Window::builder()
+        .title(if has_selection {
+            "Edit Markdown Section"
+        } else {
+            "Insert Markdown Section"
+        })
+        .default_width(760)
+        .default_height(460)
+        .modal(true)
+        .build();
+    if let Some(win) = &parent {
+        dlg.set_transient_for(Some(win));
+    }
+
+    let root = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(8)
+        .margin_start(12)
+        .margin_end(12)
+        .margin_top(12)
+        .margin_bottom(12)
+        .build();
+
+    let paned = gtk4::Paned::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .vexpand(true)
+        .position(360)
+        .build();
+
+    let md_view = gtk4::TextView::builder()
+        .wrap_mode(gtk4::WrapMode::WordChar)
+        .monospace(true)
+        .left_margin(10)
+        .right_margin(10)
+        .top_margin(10)
+        .bottom_margin(10)
+        .css_classes(["md-raw-editor"])
+        .build();
+    md_view.buffer().set_text(&initial_md);
+    apply_markdown_syntax_highlighting(&md_view.buffer());
+    let md_scroll = gtk4::ScrolledWindow::builder()
+        .vexpand(true)
+        .hexpand(true)
+        .child(&md_view)
+        .build();
+
+    let preview_view = gtk4::TextView::builder()
+        .editable(false)
+        .cursor_visible(false)
+        .wrap_mode(gtk4::WrapMode::WordChar)
+        .left_margin(10)
+        .right_margin(10)
+        .top_margin(10)
+        .bottom_margin(10)
+        .build();
+    let preview_scroll = gtk4::ScrolledWindow::builder()
+        .vexpand(true)
+        .hexpand(true)
+        .child(&preview_view)
+        .build();
+
+    let initial_doc = notes_core::export::markdown_body_to_rich_doc(&initial_md);
+    load_rich_doc(&preview_view, &initial_doc, Rc::new(|| {}));
+
+    {
+        let pv = preview_view.clone();
+        md_view.buffer().connect_changed(move |buf| {
+            apply_markdown_syntax_highlighting(buf);
+            let raw = buf.text(&buf.start_iter(), &buf.end_iter(), false).to_string();
+            let doc = notes_core::export::markdown_body_to_rich_doc(&raw);
+            load_rich_doc(&pv, &doc, Rc::new(|| {}));
+        });
+    }
+
+    paned.set_start_child(Some(&md_scroll));
+    paned.set_end_child(Some(&preview_scroll));
+    root.append(&paned);
+
+    let actions = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(8)
+        .halign(gtk4::Align::End)
+        .build();
+    let cancel_btn = gtk4::Button::builder().label("Cancel").build();
+    let apply_btn = gtk4::Button::builder()
+        .label(if has_selection {
+            "Replace Selection"
+        } else {
+            "Insert Section"
+        })
+        .css_classes(["suggested-action"])
+        .build();
+
+    {
+        let d = dlg.clone();
+        cancel_btn.connect_clicked(move |_| d.close());
+    }
+    {
+        let d = dlg.clone();
+        let mv = md_view.clone();
+        let tv = text_view.clone();
+        let cb = on_changed.clone();
+        apply_btn.connect_clicked(move |_| {
+            let b = mv.buffer();
+            let raw = b.text(&b.start_iter(), &b.end_iter(), false).to_string();
+            if !raw.trim().is_empty() {
+                let doc = notes_core::export::markdown_body_to_rich_doc(&raw);
+                insert_rich_doc_at_cursor(&tv, &doc, cb.clone());
+                cb();
+            }
+            d.close();
+            tv.grab_focus();
+        });
+    }
+
+    actions.append(&cancel_btn);
+    actions.append(&apply_btn);
+    root.append(&actions);
+
+    dlg.set_child(Some(&root));
+    dlg.present();
+    md_view.grab_focus();
 }
 
 /// Loads customizable keyboard shortcuts from `app_settings`, falling back to defaults.
