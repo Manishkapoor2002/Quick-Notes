@@ -281,6 +281,30 @@ fn markdown_to_rich_doc_inner(raw: &str, extract_leading_h1_title: bool) -> (Str
         let indent = (leading_spaces / 2).min(4) as u8;
         let trimmed = line.trim_start();
 
+        // Markdown image: ![alt](path)
+        if let Some(after_bang) = trimmed.strip_prefix("![") {
+            if let Some(mid) = after_bang.find("](") {
+                let after_mid = &after_bang[mid + 2..];
+                if let Some(close) = after_mid.rfind(')') {
+                    let raw_path = after_mid[..close].trim();
+                    let trailing = after_mid[close + 1..].trim();
+                    if !raw_path.is_empty() && trailing.is_empty() {
+                        let normalized_path = raw_path
+                            .strip_prefix("file://")
+                            .unwrap_or(raw_path)
+                            .to_string();
+                        blocks.push(Block {
+                            block_type: BlockType::Image,
+                            indent,
+                            media_path: Some(normalized_path),
+                            ..Default::default()
+                        });
+                        continue;
+                    }
+                }
+            }
+        }
+
         if let Some(rest) = trimmed.strip_prefix("### ") {
             let (text, spans) = parse_inline_markdown(rest);
             blocks.push(Block {

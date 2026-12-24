@@ -208,3 +208,31 @@ fn markdown_and_zip_export_import_roundtrip() {
     assert_eq!(locked_count, 0);
     let _ = std::fs::remove_file(&tmp);
 }
+
+#[test]
+fn markdown_image_roundtrip_preserves_image_block() {
+    let doc = RichDoc {
+        version: notes_core::RICH_DOC_VERSION,
+        blocks: vec![
+            Block::paragraph("Before image"),
+            Block {
+                block_type: BlockType::Image,
+                media_path: Some("/home/user/.local/share/quicknotes/media/img-123.png".into()),
+                ..Default::default()
+            },
+            Block::paragraph("After image"),
+        ],
+    };
+    let md = rich_doc_to_markdown("Img Test", &doc);
+    let body = md.strip_prefix("# Img Test\n\n").unwrap_or(&md);
+    let parsed = notes_core::export::markdown_body_to_rich_doc(body);
+    let img_block = parsed
+        .blocks
+        .iter()
+        .find(|b| b.block_type == BlockType::Image)
+        .expect("image block must survive Markdown roundtrip");
+    assert_eq!(
+        img_block.media_path.as_deref(),
+        Some("/home/user/.local/share/quicknotes/media/img-123.png")
+    );
+}
