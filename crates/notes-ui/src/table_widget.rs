@@ -95,7 +95,7 @@ pub fn build_table_widget(
                     }
                     css.push('}');
                     let provider = gtk4::CssProvider::new();
-                    provider.load_from_data(&css);
+                    provider.load_from_string(&css);
                     #[allow(deprecated)]
                     entry
                         .style_context()
@@ -481,5 +481,13 @@ pub fn build_table_widget(
     rebuild_grid();
     outer.append(&toolbar);
     outer.append(&grid);
+    {
+        let id_cleanup = id.clone();
+        outer.connect_destroy(move |_| {
+            TABLE_REGISTRY.with(|reg| {
+                reg.borrow_mut().remove(&id_cleanup);
+            });
+        });
+    }
     (id, outer)
 }

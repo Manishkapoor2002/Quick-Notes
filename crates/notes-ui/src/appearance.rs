@@ -96,13 +96,23 @@ pub fn apply_note_style(
 
     if !css.is_empty() {
         if let Some(display) = gdk::Display::default() {
-            let provider = gtk4::CssProvider::new();
-            provider.load_from_string(&css);
-            gtk4::style_context_add_provider_for_display(
-                &display,
-                &provider,
-                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
-            );
+            thread_local! {
+                static STYLE_PROVIDERS: RefCell<std::collections::HashMap<String, gtk4::CssProvider>> =
+                    RefCell::new(std::collections::HashMap::new());
+            }
+            STYLE_PROVIDERS.with(|map| {
+                let mut map = map.borrow_mut();
+                let provider = map.entry(class_name.clone()).or_insert_with(|| {
+                    let p = gtk4::CssProvider::new();
+                    gtk4::style_context_add_provider_for_display(
+                        &display,
+                        &p,
+                        gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+                    );
+                    p
+                });
+                provider.load_from_string(&css);
+            });
         }
     }
 
