@@ -190,6 +190,17 @@ impl RichDoc {
         }
     }
 
+    /// Moves a block from `from` index to `to` index if both indices are in bounds.
+    pub fn move_block(&mut self, from: usize, to: usize) -> bool {
+        let len = self.blocks.len();
+        if from >= len || to >= len || from == to {
+            return false;
+        }
+        let item = self.blocks.remove(from);
+        self.blocks.insert(to, item);
+        true
+    }
+
     /// Builds a `RichDoc` from plain text, splitting on `\n` into paragraph blocks.
     pub fn from_plain_text(text: &str) -> Self {
         if text.is_empty() {
