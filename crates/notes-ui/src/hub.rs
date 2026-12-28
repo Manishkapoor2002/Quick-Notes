@@ -2310,15 +2310,26 @@ fn build_note_card_row(
         if gdk::RGBA::parse(hex).is_ok() {
             let cls = format!("note-accent-{}", item.id);
             accent.add_css_class(&cls);
-            if let Some(display) = gdk::Display::default() {
-                let provider = gtk4::CssProvider::new();
-                provider.load_from_string(&format!(".{cls} {{ background-color: {hex}; }}"));
-                gtk4::style_context_add_provider_for_display(
-                    &display,
-                    &provider,
-                    gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
-                );
+            let css = format!(".{cls} {{ background-color: {hex}; }}");
+            thread_local! {
+                static CARD_PROVIDERS: RefCell<std::collections::HashMap<String, gtk4::CssProvider>> =
+                    RefCell::new(std::collections::HashMap::new());
             }
+            CARD_PROVIDERS.with(|map| {
+                let mut m = map.borrow_mut();
+                if let Some(provider) = m.get(&cls) {
+                    provider.load_from_string(&css);
+                } else if let Some(display) = gdk::Display::default() {
+                    let provider = gtk4::CssProvider::new();
+                    provider.load_from_string(&css);
+                    gtk4::style_context_add_provider_for_display(
+                        &display,
+                        &provider,
+                        gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+                    );
+                    m.insert(cls, provider);
+                }
+            });
         }
     }
     hbox.append(&accent);

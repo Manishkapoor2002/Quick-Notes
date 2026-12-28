@@ -37,10 +37,31 @@ pub fn build_table_widget(
 
     let active_cell: Rc<RefCell<(usize, usize)>> = Rc::new(RefCell::new((0, 0)));
 
+    // Clean single Edit MenuButton at top-right; clicking opens all table actions in a compact popover.
     let toolbar = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Horizontal)
-        .spacing(2)
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(4)
+        .margin_top(6)
+        .margin_bottom(6)
+        .margin_start(6)
+        .margin_end(6)
+        .build();
+    let popover = gtk4::Popover::builder()
+        .child(&toolbar)
+        .build();
+    let edit_btn = gtk4::MenuButton::builder()
+        .icon_name("document-edit-symbolic")
+        .label("Edit")
+        .tooltip_text("Edit Table (Rows, Columns, Merge, Style, Resize, Copy/Paste)")
+        .popover(&popover)
+        .halign(gtk4::Align::End)
         .visible(editable)
+        .css_classes(["flat", "table-edit-btn"])
+        .build();
+    let grid_wrap = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(2)
+        .halign(gtk4::Align::Start)
         .build();
 
     let grid = gtk4::Grid::builder()
@@ -57,6 +78,7 @@ pub fn build_table_widget(
             while let Some(child) = grid_c.first_child() {
                 grid_c.remove(&child);
             }
+            let cell_entries: Rc<RefCell<Vec<gtk4::Entry>>> = Rc::new(RefCell::new(Vec::new()));
             let tbl = data_c.borrow();
             for (r, row) in tbl.rows.iter().enumerate() {
                 let rh = tbl.row_heights.get(r).copied().unwrap_or(32).max(24);
@@ -95,7 +117,7 @@ pub fn build_table_widget(
                     }
                     css.push('}');
                     let provider = gtk4::CssProvider::new();
-                    provider.load_from_data(&css);
+                    provider.load_from_string(&css);
                     #[allow(deprecated)]
                     entry
                         .style_context()
@@ -107,6 +129,33 @@ pub fn build_table_widget(
                         *act.borrow_mut() = (r, c);
                     });
                     entry.add_controller(focus_ctrl);
+
+                    // Capture Tab / Shift+Tab so focus moves smoothly between table cells
+                    let my_idx = cell_entries.borrow().len();
+                    cell_entries.borrow_mut().push(entry.clone());
+                    let key_ctrl = gtk4::EventControllerKey::new();
+                    key_ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
+                    let ce_c = cell_entries.clone();
+                    key_ctrl.connect_key_pressed(move |_, key, _, mods| {
+                        let is_tab = matches!(key, gdk::Key::Tab | gdk::Key::KP_Tab);
+                        let is_back_tab = key == gdk::Key::ISO_Left_Tab
+                            || (is_tab && mods.contains(gdk::ModifierType::SHIFT_MASK));
+                        if is_back_tab || is_tab {
+                            let list = ce_c.borrow();
+                            let len = list.len();
+                            if len > 1 {
+                                let target_idx = if is_back_tab {
+                                    (my_idx + len - 1) % len
+                                } else {
+                                    (my_idx + 1) % len
+                                };
+                                list[target_idx].grab_focus();
+                            }
+                            return glib::Propagation::Stop;
+                        }
+                        glib::Propagation::Proceed
+                    });
+                    entry.add_controller(key_ctrl);
 
                     let d_edit = data_c.clone();
                     let chg_edit = on_chg.clone();
@@ -134,14 +183,36 @@ pub fn build_table_widget(
         })
     };
 
+    // Group buttons cleanly in rows inside the Edit popover (max 4 per row)
+    let cur_row: Rc<RefCell<Option<gtk4::Box>>> = Rc::new(RefCell::new(None));
+    let cur_count: Rc<RefCell<usize>> = Rc::new(RefCell::new(0));
     let add_tb_btn = |label: &str, tip: &str, f: Box<dyn Fn()>| {
+        let mut count = cur_count.borrow_mut();
+        let mut row_opt = cur_row.borrow_mut();
+        if row_opt.is_none() || *count >= 4 {
+            let r = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Horizontal)
+                .spacing(4)
+                .build();
+            toolbar.append(&r);
+            *row_opt = Some(r);
+            *count = 0;
+        }
         let b = gtk4::Button::builder()
             .label(label)
             .tooltip_text(tip)
             .css_classes(["flat"])
+            .hexpand(true)
             .build();
-        b.connect_clicked(move |_| f());
-        toolbar.append(&b);
+        let pop_c = popover.clone();
+        b.connect_clicked(move |_| {
+            f();
+            pop_c.popdown();
+        });
+        if let Some(r) = row_opt.as_ref() {
+            r.append(&b);
+        }
+        *count += 1;
     };
 
     // Row & Column add/delete
@@ -479,7 +550,14 @@ pub fn build_table_widget(
     }
 
     rebuild_grid();
-    outer.append(&toolbar);
-    outer.append(&grid);
+    grid_wrap.append(&edit_btn);
+    grid_wrap.append(&grid);
+    outer.append(&grid_wrap);
+    let id_for_cleanup = id.clone();
+    outer.connect_destroy(move |_| {
+        TABLE_REGISTRY.with(|reg| {
+            reg.borrow_mut().remove(&id_for_cleanup);
+        });
+    });
     (id, outer)
 }

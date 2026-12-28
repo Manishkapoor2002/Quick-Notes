@@ -719,13 +719,13 @@ pub fn attach_editor_shortcuts(
                 _ => {}
             }
         } else if key == gdk::Key::ISO_Left_Tab || (has_shift && key == gdk::Key::Tab) {
-            if tv.is_editable() {
+            if tv.is_focus() && tv.is_editable() {
                 adjust_indent(&tv.buffer(), -1);
                 on_checklist_toggled();
                 return glib::Propagation::Stop;
             }
         } else if key == gdk::Key::Tab {
-            if tv.is_editable() {
+            if tv.is_focus() && tv.is_editable() {
                 adjust_indent(&tv.buffer(), 1);
                 on_checklist_toggled();
                 return glib::Propagation::Stop;
