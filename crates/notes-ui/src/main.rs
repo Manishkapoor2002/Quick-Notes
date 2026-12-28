@@ -29,6 +29,52 @@ use crate::sync_bus::SyncBus;
 
 const APP_ID: &str = "io.github.quicknotes.QuickNotes";
 
+/// Writes bundled 16×16 symbolic SVGs into `$XDG_DATA_HOME/quicknotes/icons/` and registers
+/// the path with GTK 4's `IconTheme` so icons recolor cleanly for both Light and Dark themes
+/// across every Linux desktop environment.
+fn register_bundled_symbolic_icons(display: &gdk::Display) {
+    const ICONS: &[(&str, &str)] = &[
+        (
+            "qn-code-symbolic.svg",
+            include_str!("../data/icons/hicolor/scalable/actions/qn-code-symbolic.svg"),
+        ),
+        (
+            "qn-highlight-symbolic.svg",
+            include_str!("../data/icons/hicolor/scalable/actions/qn-highlight-symbolic.svg"),
+        ),
+        (
+            "qn-text-color-symbolic.svg",
+            include_str!("../data/icons/hicolor/scalable/actions/qn-text-color-symbolic.svg"),
+        ),
+        (
+            "qn-wrap-text-symbolic.svg",
+            include_str!("../data/icons/hicolor/scalable/actions/qn-wrap-text-symbolic.svg"),
+        ),
+        (
+            "qn-table-symbolic.svg",
+            include_str!("../data/icons/hicolor/scalable/actions/qn-table-symbolic.svg"),
+        ),
+        (
+            "qn-markdown-symbolic.svg",
+            include_str!("../data/icons/hicolor/scalable/actions/qn-markdown-symbolic.svg"),
+        ),
+        (
+            "qn-clear-format-symbolic.svg",
+            include_str!("../data/icons/hicolor/scalable/actions/qn-clear-format-symbolic.svg"),
+        ),
+    ];
+
+    let icons_root = paths::data_dir().join("icons");
+    let actions_dir = icons_root.join("hicolor/scalable/actions");
+    if std::fs::create_dir_all(&actions_dir).is_ok() {
+        for (name, svg) in ICONS {
+            let _ = std::fs::write(actions_dir.join(name), svg);
+        }
+        let theme = gtk4::IconTheme::for_display(display);
+        theme.add_search_path(&icons_root);
+    }
+}
+
 fn show_startup_error(db_path: &std::path::Path, error_msg: &str) {
     let app = adw::Application::builder()
         .application_id(format!("{APP_ID}.StartupError"))
@@ -170,6 +216,7 @@ fn main() -> anyhow::Result<()> {
         adw::StyleManager::default().set_color_scheme(scheme);
 
         if let Some(display) = gdk::Display::default() {
+            register_bundled_symbolic_icons(&display);
             let provider = gtk4::CssProvider::new();
             provider.load_from_string(include_str!("../data/style.css"));
             gtk4::style_context_add_provider_for_display(
