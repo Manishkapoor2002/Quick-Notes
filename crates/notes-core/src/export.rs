@@ -277,6 +277,27 @@ fn markdown_to_rich_doc_inner(raw: &str, extract_leading_h1_title: bool) -> (Str
             continue;
         }
 
+        // Standalone Markdown image: ![alt](path)
+        if let Some(rest) = t_trim.strip_prefix("![") {
+            if let Some(mid) = rest.find("](") {
+                if let Some(close) = rest[mid + 2..].rfind(')') {
+                    let raw_target = rest[mid + 2..mid + 2 + close].trim();
+                    let normalized = raw_target
+                        .strip_prefix("file://")
+                        .unwrap_or(raw_target)
+                        .trim();
+                    if !normalized.is_empty() && mid + 2 + close + 1 == rest.len() {
+                        blocks.push(Block {
+                            block_type: BlockType::Image,
+                            media_path: Some(normalized.to_string()),
+                            ..Default::default()
+                        });
+                        continue;
+                    }
+                }
+            }
+        }
+
         let leading_spaces = line.len() - line.trim_start_matches(' ').len();
         let indent = (leading_spaces / 2).min(4) as u8;
         let trimmed = line.trim_start();

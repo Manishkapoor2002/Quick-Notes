@@ -208,3 +208,37 @@ fn markdown_and_zip_export_import_roundtrip() {
     assert_eq!(locked_count, 0);
     let _ = std::fs::remove_file(&tmp);
 }
+
+#[test]
+fn markdown_image_roundtrip_preserves_image_block() {
+    let img_path = "/home/user/.local/share/quicknotes/media/sample.png";
+    let doc = RichDoc {
+        version: notes_core::RICH_DOC_VERSION,
+        blocks: vec![
+            Block::paragraph("Before"),
+            Block {
+                block_type: BlockType::Image,
+                media_path: Some(img_path.to_string()),
+                ..Default::default()
+            },
+            Block::paragraph("After"),
+        ],
+    };
+
+    let md = rich_doc_to_markdown("Img Note", &doc);
+    let body = md
+        .strip_prefix("# Img Note\n\n")
+        .unwrap_or(&md);
+    let parsed = notes_core::export::markdown_body_to_rich_doc(body);
+    assert_eq!(parsed.blocks.len(), 3);
+    assert_eq!(parsed.blocks[1].block_type, BlockType::Image);
+    assert_eq!(parsed.blocks[1].media_path.as_deref(), Some(img_path));
+
+    // Also normalizes file:// URIs and leaves empty targets as plain text
+    let uri_parsed = notes_core::export::markdown_body_to_rich_doc(&format!(
+        "![shot](file://{img_path})\n![empty]()"
+    ));
+    assert_eq!(uri_parsed.blocks[0].block_type, BlockType::Image);
+    assert_eq!(uri_parsed.blocks[0].media_path.as_deref(), Some(img_path));
+    assert_eq!(uri_parsed.blocks[1].block_type, BlockType::Paragraph);
+}
