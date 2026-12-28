@@ -31,6 +31,11 @@ pub enum DbError {
     #[error("unsupported database schema version {0}")]
     UnsupportedSchemaVersion(u32),
 
+    #[error(
+        "database schema version {found} is newer than supported version {supported}; upgrade Quick Notes or restore a compatible backup"
+    )]
+    SchemaTooNew { found: u32, supported: u32 },
+
     #[error("DB actor thread has stopped")]
     ActorStopped,
 }

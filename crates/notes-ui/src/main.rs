@@ -29,6 +29,89 @@ use crate::sync_bus::SyncBus;
 
 const APP_ID: &str = "io.github.quicknotes.QuickNotes";
 
+fn show_startup_error(db_path: &std::path::Path, error_msg: &str) {
+    let app = adw::Application::builder()
+        .application_id(format!("{APP_ID}.StartupError"))
+        .build();
+
+    let path_str = db_path.display().to_string();
+    let details = format!("Database: {path_str}\n\n{error_msg}");
+
+    app.connect_activate(move |app| {
+        let header = adw::HeaderBar::new();
+
+        let body = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(12)
+            .margin_top(20)
+            .margin_bottom(20)
+            .margin_start(24)
+            .margin_end(24)
+            .build();
+
+        let heading = gtk4::Label::builder()
+            .label("Quick Notes could not open your database")
+            .halign(gtk4::Align::Start)
+            .wrap(true)
+            .css_classes(["title-2"])
+            .build();
+        body.append(&heading);
+
+        let desc = gtk4::Label::builder()
+            .label(&details)
+            .halign(gtk4::Align::Start)
+            .selectable(true)
+            .wrap(true)
+            .build();
+        body.append(&desc);
+
+        let actions = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(8)
+            .halign(gtk4::Align::End)
+            .margin_top(8)
+            .build();
+
+        let copy_btn = gtk4::Button::with_label("Copy Details");
+        let details_for_copy = details.clone();
+        copy_btn.connect_clicked(move |btn| {
+            if let Some(display) = gdk::Display::default() {
+                display.clipboard().set_text(&details_for_copy);
+                btn.set_label("Copied");
+            }
+        });
+        actions.append(&copy_btn);
+
+        let close_btn = gtk4::Button::builder()
+            .label("Close")
+            .css_classes(["suggested-action"])
+            .build();
+        let app_c = app.clone();
+        close_btn.connect_clicked(move |_| {
+            app_c.quit();
+        });
+        actions.append(&close_btn);
+        body.append(&actions);
+
+        let content = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .build();
+        content.append(&header);
+        content.append(&body);
+
+        let win = adw::ApplicationWindow::builder()
+            .application(app)
+            .title("Quick Notes — Startup Error")
+            .default_width(500)
+            .default_height(240)
+            .content(&content)
+            .build();
+        win.present();
+    });
+
+    app.run();
+}
+
 fn main() -> anyhow::Result<()> {
     if std::env::args().any(|a| a == "--distro-info") {
         let guidance = notes_desktop::distro::detect_current_guidance();
@@ -40,7 +123,16 @@ fn main() -> anyhow::Result<()> {
     let db_path = data_dir.join("notes.db");
     let backup_dir = data_dir.join("backups");
 
-    let db_actor = Rc::new(RefCell::new(Some(DbActor::spawn(&db_path, &backup_dir)?)));
+    let spawned = match DbActor::spawn(&db_path, &backup_dir) {
+        Ok(actor) => actor,
+        Err(err) => {
+            let msg = err.to_string();
+            eprintln!("Error: {msg}");
+            show_startup_error(&db_path, &msg);
+            std::process::exit(1);
+        }
+    };
+    let db_actor = Rc::new(RefCell::new(Some(spawned)));
     let db_handle = db_actor
         .borrow()
         .as_ref()

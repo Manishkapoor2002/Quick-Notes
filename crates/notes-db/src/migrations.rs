@@ -167,7 +167,39 @@ pub fn open_configured_connection(db_path: &Path) -> Result<Connection, DbError>
          PRAGMA busy_timeout = 5000;",
     )?;
 
+    let user_version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if user_version > CURRENT_SCHEMA_VERSION {
+        return Err(DbError::SchemaTooNew {
+            found: user_version,
+            supported: CURRENT_SCHEMA_VERSION,
+        });
+    }
+
     migrations().to_latest(&mut conn)?;
     set_private_file_perms(db_path)?;
     Ok(conn)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schema_too_new_returns_structured_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("future.db");
+        {
+            let conn = Connection::open(&db_path).expect("open");
+            conn.execute_batch("PRAGMA user_version = 5;")
+                .expect("set user_version");
+        }
+        let err = open_configured_connection(&db_path).expect_err("should reject schema v5");
+        assert!(matches!(
+            err,
+            DbError::SchemaTooNew {
+                found: 5,
+                supported: CURRENT_SCHEMA_VERSION,
+            }
+        ));
+    }
 }

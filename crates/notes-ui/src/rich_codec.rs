@@ -1176,6 +1176,15 @@ fn image_widget_name(width: i32, path: &str) -> String {
     format!("media:{width}|{path}")
 }
 
+fn is_confined_media_path(path: &str) -> bool {
+    (|| {
+        let base = std::fs::canonicalize(notes_desktop::paths::media_dir()).ok()?;
+        let target = std::fs::canonicalize(path).ok()?;
+        Some(target.starts_with(&base))
+    })()
+    .unwrap_or(false)
+}
+
 fn attach_image_widget(
     text_view: &gtk4::TextView,
     buf: &gtk4::TextBuffer,
@@ -1185,13 +1194,7 @@ fn attach_image_widget(
     on_changed: Rc<dyn Fn()>,
 ) {
     let anchor = buf.create_child_anchor(iter);
-    let is_confined_media = (|| {
-        let base = std::fs::canonicalize(notes_desktop::paths::media_dir()).ok()?;
-        let target = std::fs::canonicalize(path).ok()?;
-        Some(target.starts_with(&base))
-    })()
-    .unwrap_or(false);
-    if !is_confined_media {
+    if !is_confined_media_path(path) {
         let fallback = gtk4::Label::new(Some("[Blocked external image path]"));
         fallback.set_widget_name(&format!("media:{path}"));
         text_view.add_child_at_anchor(&fallback, &anchor);
@@ -1401,6 +1404,9 @@ fn attach_image_widget(
 /// `Ctrl + Scroll` zooming, Fit-to-Screen toggle, top-right close button, and `Esc`.
 /// Preserves all editor state (cursor, selection, unsaved edits).
 fn show_fullscreen_image_viewer(anchor_view: &gtk4::TextView, path: &str) {
+    if !is_confined_media_path(path) {
+        return;
+    }
     let parent = anchor_view
         .root()
         .and_then(|r| r.downcast::<gtk4::Window>().ok());

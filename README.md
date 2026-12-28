@@ -63,6 +63,13 @@ quicknotes --distro-info
 
 ## Installation, Upgrade & Uninstallation
 
+### Automated Installer (Recommended)
+Checks for an existing installation and lets you choose **Remove Current Version Only** (preserves all notes, settings & configs), **Remove Everything (Deep Clean)**, or **Cancel**. Then it detects your Linux distribution and version, builds the native package, and installs Quick Notes automatically:
+```bash
+./scripts/install.sh
+```
+Useful flags: `--dry-run` (preview all steps without changing anything), `-y` / `--yes` (non-interactive, defaults to keeping user data), `--skip-tests`, and `--no-install` (build package only).
+
 ### Ubuntu / Debian / Linux Mint (`.deb`)
 ```bash
 # Runtime dependencies (if running the binary manually)
