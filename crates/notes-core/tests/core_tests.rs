@@ -242,3 +242,76 @@ fn markdown_image_roundtrip_preserves_image_block() {
     assert_eq!(uri_parsed.blocks[0].media_path.as_deref(), Some(img_path));
     assert_eq!(uri_parsed.blocks[1].block_type, BlockType::Paragraph);
 }
+
+#[test]
+fn markdown_rich_features_roundtrip() {
+    let mut table = Block::table(2, 2).table.expect("table data");
+    table.rows[0][0].text = "Item".into();
+    table.rows[0][0].bold = true;
+    table.rows[0][0].fg = Some("#e95420".into());
+
+    let doc = RichDoc {
+        version: notes_core::RICH_DOC_VERSION,
+        blocks: vec![
+            Block {
+                block_type: BlockType::Paragraph,
+                text: "Underlined Color Highlight".into(),
+                spans: vec![
+                    Span {
+                        start: 0,
+                        end: 10,
+                        marks: vec![Mark::Underline],
+                        fg: None,
+                        bg: None,
+                        link: None,
+                    },
+                    Span {
+                        start: 11,
+                        end: 16,
+                        marks: vec![],
+                        fg: Some("#cc0000".into()),
+                        bg: None,
+                        link: None,
+                    },
+                    Span {
+                        start: 17,
+                        end: 26,
+                        marks: vec![],
+                        fg: None,
+                        bg: Some("#fff3b0".into()),
+                        link: None,
+                    },
+                ],
+                ..Default::default()
+            },
+            Block {
+                block_type: BlockType::Image,
+                media_path: Some("/home/user/.local/share/quicknotes/media/pic.png".into()),
+                media_width: Some(520),
+                ..Default::default()
+            },
+            Block {
+                block_type: BlockType::Table,
+                table: Some(table),
+                ..Default::default()
+            },
+        ],
+    };
+
+    let md = rich_doc_to_markdown("Rich MD", &doc);
+    assert!(md.contains("<u>Underlined</u>"));
+    assert!(md.contains("<span style=\"color:#cc0000\">Color</span>"));
+    assert!(md.contains("<mark style=\"background:#fff3b0\">Highlight</mark>"));
+    assert!(md.contains("<!-- qn-width:520 -->"));
+    assert!(md.contains("<!-- qn-table:"));
+
+    let body = md.strip_prefix("# Rich MD\n\n").unwrap_or(&md);
+    let parsed = notes_core::export::markdown_body_to_rich_doc(body);
+    assert_eq!(parsed.blocks[0].spans[0].marks, vec![Mark::Underline]);
+    assert_eq!(parsed.blocks[0].spans[1].fg.as_deref(), Some("#cc0000"));
+    assert_eq!(parsed.blocks[0].spans[2].bg.as_deref(), Some("#fff3b0"));
+    assert_eq!(parsed.blocks[1].media_width, Some(520));
+    let ptbl = parsed.blocks[2].table.as_ref().expect("table preserved");
+    assert!(ptbl.rows[0][0].bold);
+    assert_eq!(ptbl.rows[0][0].fg.as_deref(), Some("#e95420"));
+}

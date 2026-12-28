@@ -801,8 +801,8 @@ pub fn show_markdown_section_dialog(
 
     let win = adw::Window::builder()
         .title("Markdown Section Tool")
-        .default_width(820)
-        .default_height(500)
+        .default_width(980)
+        .default_height(600)
         .modal(true)
         .build();
     if let Some(p) = &parent {
@@ -826,6 +826,7 @@ pub fn show_markdown_section_dialog(
     header.pack_end(&apply_btn);
 
     let md_buf = gtk4::TextBuffer::new(Some(&crate::rich_codec::create_tag_table()));
+    md_buf.set_enable_undo(true);
     let md_view = gtk4::TextView::builder()
         .buffer(&md_buf)
         .wrap_mode(gtk4::WrapMode::WordChar)
@@ -901,26 +902,275 @@ pub fn show_markdown_section_dialog(
         .orientation(gtk4::Orientation::Horizontal)
         .start_child(&md_col)
         .end_child(&prev_col)
-        .position(400)
+        .position(480)
         .wide_handle(true)
         .vexpand(true)
         .build();
+
+    // Compact Markdown helper toolbar (reusing bundled symbolic icons)
+    let md_bar = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(2)
+        .margin_start(8)
+        .margin_end(8)
+        .margin_top(4)
+        .margin_bottom(4)
+        .build();
+
+    let wrap_sel = |tv: &gtk4::TextView, before: &str, after: &str| {
+        let buf = tv.buffer();
+        buf.begin_user_action();
+        if let Some((mut s, mut e)) = buf.selection_bounds() {
+            let sel = buf.text(&s, &e, false).to_string();
+            buf.delete(&mut s, &mut e);
+            let mut ins = buf.iter_at_mark(&buf.get_insert());
+            buf.insert(&mut ins, &format!("{before}{sel}{after}"));
+        } else {
+            let mut ins = buf.iter_at_mark(&buf.get_insert());
+            buf.insert(&mut ins, &format!("{before}{after}"));
+            let mut back = buf.iter_at_mark(&buf.get_insert());
+            back.backward_chars(after.chars().count() as i32);
+            buf.place_cursor(&back);
+        }
+        buf.end_user_action();
+        tv.grab_focus();
+    };
+    let insert_prefix = |tv: &gtk4::TextView, prefix: &str| {
+        let buf = tv.buffer();
+        let line = buf.iter_at_mark(&buf.get_insert()).line();
+        if let Some(mut start) = buf.iter_at_line(line) {
+            buf.begin_user_action();
+            buf.insert(&mut start, prefix);
+            buf.end_user_action();
+        }
+        tv.grab_focus();
+    };
+
+    // Undo / Redo
+    let undo_b = gtk4::Button::builder()
+        .icon_name("edit-undo-symbolic")
+        .tooltip_text("Undo (Ctrl+Z)")
+        .css_classes(["flat"])
+        .build();
+    {
+        let mv = md_view.clone();
+        undo_b.connect_clicked(move |_| {
+            mv.buffer().undo();
+            mv.grab_focus();
+        });
+    }
+    let redo_b = gtk4::Button::builder()
+        .icon_name("edit-redo-symbolic")
+        .tooltip_text("Redo (Ctrl+Y)")
+        .css_classes(["flat"])
+        .build();
+    {
+        let mv = md_view.clone();
+        redo_b.connect_clicked(move |_| {
+            mv.buffer().redo();
+            mv.grab_focus();
+        });
+    }
+    md_bar.append(&undo_b);
+    md_bar.append(&redo_b);
+    md_bar.append(&gtk4::Separator::new(gtk4::Orientation::Vertical));
+
+    let add_wrap_btn = |icon: &str, tip: &str, before: &'static str, after: &'static str| {
+        let b = gtk4::Button::builder()
+            .icon_name(icon)
+            .tooltip_text(tip)
+            .css_classes(["flat"])
+            .build();
+        let mv = md_view.clone();
+        b.connect_clicked(move |_| wrap_sel(&mv, before, after));
+        md_bar.append(&b);
+    };
+    add_wrap_btn("format-text-bold-symbolic", "Bold (**text**)", "**", "**");
+    add_wrap_btn("format-text-italic-symbolic", "Italic (*text*)", "*", "*");
+    add_wrap_btn("format-text-underline-symbolic", "Underline (<u>text</u>)", "<u>", "</u>");
+    add_wrap_btn("format-text-strikethrough-symbolic", "Strikethrough (~~text~~)", "~~", "~~");
+    add_wrap_btn("qn-code-symbolic", "Inline Code (`code`)", "`", "`");
+    md_bar.append(&gtk4::Separator::new(gtk4::Orientation::Vertical));
+
+    let add_prefix_btn = |icon: Option<&str>, label: Option<&str>, tip: &str, prefix: &'static str| {
+        let mut builder = gtk4::Button::builder().tooltip_text(tip).css_classes(["flat"]);
+        if let Some(i) = icon {
+            builder = builder.icon_name(i);
+        } else if let Some(l) = label {
+            builder = builder.label(l);
+        }
+        let b = builder.build();
+        let mv = md_view.clone();
+        b.connect_clicked(move |_| insert_prefix(&mv, prefix));
+        md_bar.append(&b);
+    };
+    add_prefix_btn(None, Some("H1"), "Heading 1 (# )", "# ");
+    add_prefix_btn(None, Some("H2"), "Heading 2 (## )", "## ");
+    add_prefix_btn(Some("checkbox-checked-symbolic"), None, "Checklist (- [ ] )", "- [ ] ");
+    add_prefix_btn(Some("view-list-bullet-symbolic"), None, "Bullet List (- )", "- ");
+    add_prefix_btn(Some("view-list-ordered-symbolic"), None, "Numbered List (1. )", "1. ");
+    md_bar.append(&gtk4::Separator::new(gtk4::Orientation::Vertical));
+
+    add_wrap_btn("qn-highlight-symbolic", "Highlight (<mark>)", "<mark style=\"background:#fff3b0\">", "</mark>");
+    add_wrap_btn("qn-text-color-symbolic", "Font Color (<span>)", "<span style=\"color:#e95420\">", "</span>");
+    add_wrap_btn("insert-link-symbolic", "Hyperlink ([text](url))", "[", "](https://)");
+
+    let code_blk_btn = gtk4::Button::builder()
+        .label("```")
+        .tooltip_text("Insert Fenced Code Block")
+        .css_classes(["flat"])
+        .build();
+    {
+        let mv = md_view.clone();
+        code_blk_btn.connect_clicked(move |_| wrap_sel(&mv, "\n```\n", "\n```\n"));
+    }
+    md_bar.append(&code_blk_btn);
+
+    let tbl_btn = gtk4::Button::builder()
+        .icon_name("qn-table-symbolic")
+        .tooltip_text("Insert Markdown Table")
+        .css_classes(["flat"])
+        .build();
+    {
+        let mv = md_view.clone();
+        tbl_btn.connect_clicked(move |_| {
+            let mut ins = mv.buffer().iter_at_mark(&mv.buffer().get_insert());
+            mv.buffer().insert(&mut ins, "\n| Column 1 | Column 2 |\n| --- | --- |\n| Cell 1 | Cell 2 |\n");
+            mv.grab_focus();
+        });
+    }
+    md_bar.append(&tbl_btn);
+
+    let img_btn = gtk4::Button::builder()
+        .icon_name("insert-image-symbolic")
+        .tooltip_text("Insert Image Reference (![image](path))")
+        .css_classes(["flat"])
+        .build();
+    {
+        let mv = md_view.clone();
+        let w_parent = win.clone();
+        img_btn.connect_clicked(move |_| {
+            let dialog = gtk4::FileDialog::builder().title("Select Image").build();
+            let mv_c = mv.clone();
+            dialog.open(Some(&w_parent), None::<&gtk4::gio::Cancellable>, move |res| {
+                if let Ok(file) = res
+                    && let Some(src_path) = file.path()
+                {
+                    let media_dir = notes_desktop::paths::media_dir();
+                    let _ = std::fs::create_dir_all(&media_dir);
+                    let ext = src_path.extension().and_then(|e| e.to_str()).unwrap_or("png");
+                    let dest = media_dir.join(format!("md-{}.{ext}", chrono::Utc::now().timestamp_micros()));
+                    if std::fs::copy(&src_path, &dest).is_ok() {
+                        let mut ins = mv_c.buffer().iter_at_mark(&mv_c.buffer().get_insert());
+                        mv_c.buffer()
+                            .insert(&mut ins, &format!("\n![image]({})\n", dest.display()));
+                    }
+                }
+            });
+        });
+    }
+    md_bar.append(&img_btn);
+
+    let wrap_toggle = gtk4::ToggleButton::builder()
+        .icon_name("qn-wrap-text-symbolic")
+        .tooltip_text("Toggle Text Wrapping")
+        .active(true)
+        .css_classes(["flat"])
+        .build();
+    {
+        let mv = md_view.clone();
+        let pv = preview_view.clone();
+        wrap_toggle.connect_toggled(move |btn| {
+            let mode = if btn.is_active() {
+                gtk4::WrapMode::WordChar
+            } else {
+                gtk4::WrapMode::None
+            };
+            mv.set_wrap_mode(mode);
+            pv.set_wrap_mode(mode);
+        });
+    }
+    md_bar.append(&wrap_toggle);
+
+    // Built-in Find & Replace bar (Ctrl+F / Ctrl+H)
+    let find_bar = crate::find_bar::build_find_bar(&md_view, Rc::new(|| {}));
+    let find_btn = gtk4::Button::builder()
+        .icon_name("edit-find-symbolic")
+        .tooltip_text("Find & Replace (Ctrl+F)")
+        .css_classes(["flat"])
+        .build();
+    {
+        let fb = find_bar.clone();
+        find_btn.connect_clicked(move |_| fb.open());
+    }
+    md_bar.append(&find_btn);
+
+    // Live stats status bar
+    let stats_lbl = gtk4::Label::builder()
+        .xalign(1.0)
+        .css_classes(["editor-stats-bar"])
+        .build();
+    let update_stats = |lbl: &gtk4::Label, txt: &str| {
+        let words = txt.split_whitespace().count();
+        let chars = txt.chars().count();
+        let mins = (words / 200).max(1);
+        lbl.set_label(&format!("{words} words • {chars} chars • {mins} min read"));
+    };
+    update_stats(&stats_lbl, &initial_md);
 
     let outer = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .build();
     outer.append(&header);
+    outer.append(&md_bar);
+    outer.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+    outer.append(&find_bar.revealer);
     outer.append(&paned);
+    outer.append(&stats_lbl);
     win.set_content(Some(&outer));
 
-    // Live syntax highlighting + rendered preview updates
+    // Keyboard shortcut Ctrl+F / Ctrl+H / Esc inside MD dialog
+    {
+        let key_ctrl = gtk4::EventControllerKey::new();
+        let fb = find_bar.clone();
+        let w = win.clone();
+        key_ctrl.connect_key_pressed(move |_, key, _, mods| {
+            if mods.contains(gdk::ModifierType::CONTROL_MASK)
+                && matches!(key, gdk::Key::f | gdk::Key::F | gdk::Key::h | gdk::Key::H)
+            {
+                fb.open();
+                return glib::Propagation::Stop;
+            }
+            if key == gdk::Key::Escape {
+                w.close();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        win.add_controller(key_ctrl);
+    }
+
+    // Proportional scroll synchronization from Markdown Source -> Live Preview
+    {
+        let pv_adj = prev_scroll.vadjustment();
+        md_scroll.vadjustment().connect_value_changed(move |adj| {
+            let max_src = (adj.upper() - adj.page_size()).max(1.0);
+            let ratio = (adj.value() / max_src).clamp(0.0, 1.0);
+            let max_dst = (pv_adj.upper() - pv_adj.page_size()).max(0.0);
+            pv_adj.set_value(ratio * max_dst);
+        });
+    }
+
+    // Live syntax highlighting + rendered preview + stats updates
     {
         let pv = preview_view.clone();
+        let st = stats_lbl.clone();
         md_view.buffer().connect_changed(move |buf| {
             apply_markdown_syntax_highlighting(buf);
             let txt = buf.text(&buf.start_iter(), &buf.end_iter(), false);
             let doc = notes_core::markdown_to_rich_doc(&txt).1;
             load_rich_doc(&pv, &doc, Rc::new(|| {}));
+            update_stats(&st, &txt);
         });
     }
 
