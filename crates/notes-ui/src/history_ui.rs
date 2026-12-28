@@ -9,48 +9,8 @@ use notes_core::{FolderRevision, NoteRevision};
 use notes_db::DbHandle;
 use notes_desktop::auth::verify_system_password_async;
 
-/// Prompts for an optional commit message and creates a manual `note_revisions` commit.
-pub fn show_commit_note_dialog(
-    parent: &gtk4::Window,
-    db: DbHandle,
-    note_id: i64,
-    on_committed: Rc<dyn Fn()>,
-) {
-    let dlg = adw::AlertDialog::builder()
-        .heading("Commit Note Version")
-        .body("Save a named checkpoint in this note's version history.")
-        .build();
-    let entry = gtk4::Entry::builder()
-        .placeholder_text("Commit message (optional, e.g. Finished draft)")
-        .activates_default(true)
-        .margin_top(6)
-        .build();
-    dlg.set_extra_child(Some(&entry));
-    dlg.add_response("cancel", "Cancel");
-    dlg.add_response("commit", "Commit Version");
-    dlg.set_response_appearance("commit", adw::ResponseAppearance::Suggested);
-    dlg.set_default_response(Some("commit"));
-    dlg.set_close_response("cancel");
-
-    let e_clone = entry.clone();
-    dlg.connect_response(None, move |_, resp| {
-        if resp == "commit" {
-            let raw = e_clone.text().trim().to_string();
-            let msg = if raw.is_empty() {
-                "Manual commit".to_string()
-            } else {
-                raw
-            };
-            if db.create_note_revision(note_id, &msg, true).is_ok() {
-                on_committed();
-            }
-        }
-    });
-    dlg.present(Some(parent));
-}
-
-/// Presents the Git-like Version History dialog for a specific note:
-/// manual commits, timestamped history, preview, diff compare, and non-destructive restore.
+/// Presents the Version History dialog for a specific note:
+/// timestamped auto-saved checkpoints, preview, diff compare, and non-destructive restore.
 pub fn show_note_history_dialog(
     parent: &gtk4::Window,
     db: DbHandle,
@@ -65,16 +25,10 @@ pub fn show_note_history_dialog(
         .build();
 
     let header = adw::HeaderBar::new();
-    let snap_btn = gtk4::Button::builder()
-        .label("Commit Version")
-        .tooltip_text("Create a named manual commit in version history (Ctrl+S)")
-        .css_classes(["suggested-action"])
-        .build();
     let prune_btn = gtk4::Button::builder()
         .label("Prune Auto")
-        .tooltip_text("Delete all auto-saved checkpoints (preserves manual commits)")
+        .tooltip_text("Delete all auto-saved checkpoints")
         .build();
-    header.pack_start(&snap_btn);
     header.pack_end(&prune_btn);
 
     let list_box = gtk4::ListBox::builder()
@@ -113,7 +67,7 @@ pub fn show_note_history_dialog(
             if revisions.is_empty() {
                 let empty = adw::ActionRow::builder()
                     .title("No version history yet")
-                    .subtitle("Automatic backups are recorded when you edit, or click Save Snapshot.")
+                    .subtitle("Automatic checkpoints are recorded as you edit.")
                     .build();
                 lb.append(&empty);
                 return;
@@ -145,15 +99,6 @@ pub fn show_note_history_dialog(
     *refresh_slot.borrow_mut() = Some(refresh_list.clone());
     refresh_list();
 
-    {
-        let win_s = parent.clone();
-        let db_s = db.clone();
-        let rf = refresh_list.clone();
-        snap_btn.connect_clicked(move |_| {
-            let rf_c = rf.clone();
-            show_commit_note_dialog(&win_s, db_s.clone(), note_id, Rc::new(move || rf_c()));
-        });
-    }
     {
         let db_p = db.clone();
         let rf = refresh_list.clone();
