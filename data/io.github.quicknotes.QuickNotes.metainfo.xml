@@ -37,6 +37,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.2.0" date="2026-12-28">
+      <description>
+        <p>Full formatting toolbar and lossless round-trip parity inside the Markdown Section Tool, 7 custom pure-fill symbolic SVG toolbar icons, unused dependency cleanup, and clippy fixes.</p>
+      </description>
+    </release>
     <release version="1.1.0" date="2026-12-28">
       <description>
         <p>Cleaner context-aware headerbar, independent section-level Markdown tool, modern hover-overlay image resizing and full-screen lightbox viewer, compact table Edit popover with Tab/Shift+Tab cell navigation, ordered list numbering and leak fixes, automated cross-distro installer script, and native startup error dialog.</p>

@@ -2,6 +2,21 @@
 
 All notable changes to **Quick Notes** (`io.github.quicknotes.QuickNotes`) are documented in this file.
 
+## [1.2.0] - 2026-12-28
+
+### Added
+- **Full-Featured Markdown Section Tool (#7):** Added a compact formatting toolbar (reusing bundled `qn-*-symbolic` icons) with Undo/Redo, Bold, Italic, Underline, Strikethrough, Inline Code, `H1`/`H2`, Checklist, Bullet, Numbered, Highlight, Font Color, Hyperlink, Code Block, Table template, Image picker, Text Wrap toggle, built-in `FindBar` (`Ctrl+F` / `Ctrl+H`), live Words/Chars/Read-time status bar, `Esc` close, and proportional Source → Live Preview scroll sync.
+- **Lossless Markdown Round-Trip Parity (#7):** Preserves `Mark::Underline` (`<u>...</u>`), `span.fg` (`<span style="color:...">`), `span.bg` (`<mark style="background:...">`), `block.media_width` (`<!-- qn-width:NNN -->`), and non-default table styling/merge/sizing metadata (`<!-- qn-table:{json} -->`) with unit test `markdown_rich_features_roundtrip`.
+- **Custom Pure-Fill Toolbar Symbolic Icons (#8):** Bundled 7 `16×16` pure-fill symbolic SVG icons (`qn-code-symbolic`, `qn-highlight-symbolic`, `qn-text-color-symbolic`, `qn-wrap-text-symbolic`, `qn-table-symbolic`, `qn-markdown-symbolic`, `qn-clear-format-symbolic`) embedded via `include_str!` and registered on GTK 4's `IconTheme` for crisp Light/Dark rendering across desktop themes; resolved duplicate `color-select-symbolic` conflict with headerbar Note Appearance.
+
+### Changed
+- **Dependency & Code-Quality Cleanup:** Removed unused workspace dependencies (`relm4`, `tracing` in `notes-db`, `notes-core` and `thiserror` in `notes-desktop`), applied 43 `cargo clippy --fix` cleanups (0 compiler warnings across the workspace), and ignored local `Agent.md`, `CLAUDE.md`, and `graphify-out/` in `.gitignore`.
+
+### Known Limitations
+- Issue **#4** (OneNote-style 2D free-form canvas repositioning) remains open.
+
+---
+
 ## [1.1.0] - 2026-12-28
 
 ### Added

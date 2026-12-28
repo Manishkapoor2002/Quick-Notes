@@ -2,7 +2,7 @@
 
 A fast, offline-first, strictly **zero-AI** desktop notes and floating sticky-note application for Linux, built with Rust, GTK 4, Libadwaita, and embedded SQLite.
 
-[![Release v1.1.0](https://img.shields.io/badge/release-v1.1.0-e95420?style=flat-square&logo=github)](https://github.com/Manishkapoor2002/Quick-Notes/releases/tag/v1.1.0)
+[![Release v1.2.0](https://img.shields.io/badge/release-v1.2.0-e95420?style=flat-square&logo=github)](https://github.com/Manishkapoor2002/Quick-Notes/releases/tag/v1.2.0)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square)](LICENSE)
 [![Platform: Linux](https://img.shields.io/badge/platform-Linux-222222?style=flat-square&logo=linux)](https://github.com/Manishkapoor2002/Quick-Notes)
 [![Zero AI / Zero Network](https://img.shields.io/badge/privacy-offline--only%20%7C%20zero--AI-1f883d?style=flat-square)](#overview)
@@ -80,15 +80,15 @@ quicknotes --distro-info
 
 ## Installation Guide
 
-### Option A: Download and Install (`v1.1.0`)
+### Option A: Download and Install (`v1.2.0`)
 
-Download the matching package from the [Quick Notes v1.1.0 Releases page](https://github.com/Manishkapoor2002/Quick-Notes/releases/tag/v1.1.0) and verify checksums with `sha256sum -c SHA256SUMS`:
+Download the matching package from the [Quick Notes v1.2.0 Releases page](https://github.com/Manishkapoor2002/Quick-Notes/releases/tag/v1.2.0) and verify checksums with `sha256sum -c SHA256SUMS`:
 
 | Format | Package | Install Command |
 |---|---|---|
-| **Ubuntu / Debian / Mint** | `notes-ui_1.1.0-1_amd64.deb` | `sudo apt install ./notes-ui_1.1.0-1_amd64.deb` |
-| **Fedora** | `notes-ui-1.1.0-1.x86_64.rpm` | `sudo dnf install ./notes-ui-1.1.0-1.x86_64.rpm` |
-| **openSUSE** | `notes-ui-1.1.0-1.x86_64.rpm` | `sudo zypper install --allow-unsigned-rpm ./notes-ui-1.1.0-1.x86_64.rpm` |
+| **Ubuntu / Debian / Mint** | `notes-ui_1.2.0-1_amd64.deb` | `sudo apt install ./notes-ui_1.2.0-1_amd64.deb` |
+| **Fedora** | `notes-ui-1.2.0-1.x86_64.rpm` | `sudo dnf install ./notes-ui-1.2.0-1.x86_64.rpm` |
+| **openSUSE** | `notes-ui-1.2.0-1.x86_64.rpm` | `sudo zypper install --allow-unsigned-rpm ./notes-ui-1.2.0-1.x86_64.rpm` |
 | **Arch Linux** | `PKGBUILD` + `.SRCINFO` | `makepkg -si` |
 | **Flatpak** | `io.github.quicknotes.QuickNotes.yml` | `flatpak-builder --user --install --force-clean build-dir io.github.quicknotes.QuickNotes.yml` |
 
@@ -165,7 +165,7 @@ All shortcuts can be customized in **Preferences → Shortcuts**.
 
 ```text
 Quick-Notes/
-├── Cargo.toml                  # Workspace manifest (v1.1.0, edition 2024)
+├── Cargo.toml                  # Workspace manifest (v1.2.0, edition 2024)
 ├── deny.toml                   # Zero-AI / zero-network dependency bans
 ├── crates/
 │   ├── notes-core/             # Pure-Rust domain models, RichDoc AST, Markdown/ZIP export/import, FTS5 sanitizer
