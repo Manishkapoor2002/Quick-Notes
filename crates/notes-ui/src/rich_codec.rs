@@ -1,7 +1,9 @@
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use gtk4::gdk;
+use gtk4::glib;
 use gtk4::glib::translate::IntoGlib;
 use gtk4::pango;
 use gtk4::prelude::*;
@@ -520,7 +522,14 @@ pub fn load_rich_doc(
             BlockType::Image => {
                 if let Some(path) = &block.media_path {
                     let mut iter = buf.end_iter();
-                    attach_image_widget(text_view, &buf, &mut iter, path);
+                    attach_image_widget(
+                        text_view,
+                        &buf,
+                        &mut iter,
+                        path,
+                        block.media_width,
+                        on_checklist_toggled.clone(),
+                    );
                     prefix_chars = 1;
                 }
             }
@@ -678,7 +687,14 @@ pub fn insert_rich_doc_at_cursor(
                 ordered_counter = 0;
                 if let Some(path) = &block.media_path {
                     let mut at = buf.iter_at_mark(&mark);
-                    attach_image_widget(text_view, &buf, &mut at, path);
+                    attach_image_widget(
+                        text_view,
+                        &buf,
+                        &mut at,
+                        path,
+                        block.media_width,
+                        on_checklist_toggled.clone(),
+                    );
                     prefix_chars = 1;
                 }
             }
@@ -798,12 +814,18 @@ pub fn extract_rich_doc(buf: &gtk4::TextBuffer) -> RichDoc {
         let mut prefix_chars = 0i32;
 
         let mut media_path = None;
+        let mut media_width = None;
         let mut table_data = None;
         if let Some(anchor) = line_start.child_anchor() {
             if let Some(widget) = anchor.widgets().first() {
-                if let Some(path) = widget.widget_name().strip_prefix("media:") {
+                if let Some(raw_media) = widget.widget_name().strip_prefix("media:") {
                     block_type = BlockType::Image;
-                    media_path = Some(path.to_string());
+                    if let Some((w_str, path)) = raw_media.split_once('|') {
+                        media_width = w_str.parse::<i32>().ok().map(|w| w.clamp(120, 1400));
+                        media_path = Some(path.to_string());
+                    } else {
+                        media_path = Some(raw_media.to_string());
+                    }
                     prefix_chars = 1;
                 } else if let Some(tid) = widget.widget_name().strip_prefix("table:") {
                     block_type = BlockType::Table;
@@ -877,6 +899,7 @@ pub fn extract_rich_doc(buf: &gtk4::TextBuffer) -> RichDoc {
             text,
             spans,
             media_path,
+            media_width,
             table: table_data,
         });
     }
@@ -1136,9 +1159,13 @@ pub fn insert_image_at_cursor(text_view: &gtk4::TextView, path: &std::path::Path
     if !iter.starts_line() {
         buf.insert(&mut iter, "\n");
     }
-    attach_image_widget(text_view, &buf, &mut iter, &path_str);
+    attach_image_widget(text_view, &buf, &mut iter, &path_str, None, Rc::new(|| {}));
     buf.insert(&mut iter, "\n");
     buf.end_user_action();
+}
+
+fn image_widget_name(width: i32, path: &str) -> String {
+    format!("media:{width}|{path}")
 }
 
 fn attach_image_widget(
@@ -1146,6 +1173,8 @@ fn attach_image_widget(
     buf: &gtk4::TextBuffer,
     iter: &mut gtk4::TextIter,
     path: &str,
+    saved_width: Option<i32>,
+    on_changed: Rc<dyn Fn()>,
 ) {
     let anchor = buf.create_child_anchor(iter);
     let is_confined_media = (|| {
@@ -1160,15 +1189,391 @@ fn attach_image_widget(
         text_view.add_child_at_anchor(&fallback, &anchor);
         return;
     }
+
+    let (nat_w, nat_h) = gdk::Texture::from_filename(path)
+        .map(|t| (t.width().max(1), t.height().max(1)))
+        .unwrap_or((360, 220));
+    let aspect = nat_h as f64 / nat_w as f64;
+    let initial_w = saved_width.unwrap_or(420).clamp(120, 1400);
+    let width_cell = Rc::new(RefCell::new(initial_w));
+    let dragging = Rc::new(RefCell::new(false));
+
+    // Clean rounded image frame with zero permanent toolbar clutter at rest
+    let overlay = gtk4::Overlay::builder()
+        .halign(gtk4::Align::Start)
+        .margin_top(8)
+        .margin_bottom(8)
+        .css_classes(["note-image-frame"])
+        .build();
+    overlay.set_overflow(gtk4::Overflow::Hidden);
+    overlay.set_widget_name(&image_widget_name(initial_w, path));
+
     let pic = gtk4::Picture::for_filename(path);
     pic.set_can_shrink(true);
     pic.set_content_fit(gtk4::ContentFit::Contain);
-    pic.set_size_request(340, 200);
-    pic.set_margin_top(6);
-    pic.set_margin_bottom(6);
-    pic.set_widget_name(&format!("media:{path}"));
-    pic.set_tooltip_text(Some(path));
-    text_view.add_child_at_anchor(&pic, &anchor);
+    let initial_h = ((initial_w as f64) * aspect).round().clamp(60.0, 1200.0) as i32;
+    pic.set_size_request(initial_w, initial_h);
+    pic.set_tooltip_text(Some("Hover to resize • Double-click to view full screen"));
+    overlay.set_child(Some(&pic));
+
+    // Double-click opens full-screen lightbox without touching editor state
+    let click_ctrl = gtk4::GestureClick::new();
+    let tv_dbl = text_view.clone();
+    let path_dbl = path.to_string();
+    click_ctrl.connect_pressed(move |_, n_press, _, _| {
+        if n_press == 2 {
+            show_fullscreen_image_viewer(&tv_dbl, &path_dbl);
+        }
+    });
+    pic.add_controller(click_ctrl);
+
+    // Top-right floating action pill (revealed smoothly on hover)
+    let action_pill = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(2)
+        .css_classes(["note-image-overlay-pill"])
+        .build();
+    let pill_revealer = gtk4::Revealer::builder()
+        .transition_type(gtk4::RevealerTransitionType::Crossfade)
+        .transition_duration(140)
+        .reveal_child(false)
+        .halign(gtk4::Align::End)
+        .valign(gtk4::Align::Start)
+        .margin_top(8)
+        .margin_end(8)
+        .child(&action_pill)
+        .build();
+
+    // Live width badge (revealed only while dragging to resize)
+    let size_badge = gtk4::Label::builder()
+        .label(format!("{initial_w} px"))
+        .css_classes(["note-image-size-badge"])
+        .build();
+    let badge_revealer = gtk4::Revealer::builder()
+        .transition_type(gtk4::RevealerTransitionType::Crossfade)
+        .transition_duration(120)
+        .reveal_child(false)
+        .halign(gtk4::Align::Start)
+        .valign(gtk4::Align::End)
+        .margin_start(8)
+        .margin_bottom(8)
+        .child(&size_badge)
+        .build();
+
+    // Sleek vertical edge resize grip (Notion / Craft / Linear style)
+    let handle_bar = gtk4::Box::builder()
+        .css_classes(["note-image-resize-bar"])
+        .tooltip_text("Drag left/right to resize")
+        .build();
+    handle_bar.set_cursor_from_name(Some("ew-resize"));
+    let handle_revealer = gtk4::Revealer::builder()
+        .transition_type(gtk4::RevealerTransitionType::Crossfade)
+        .transition_duration(140)
+        .reveal_child(false)
+        .halign(gtk4::Align::End)
+        .valign(gtk4::Align::Center)
+        .margin_end(8)
+        .child(&handle_bar)
+        .build();
+
+    let apply_width: Rc<dyn Fn(i32)> = {
+        let p = pic.clone();
+        let ov = overlay.clone();
+        let wc = width_cell.clone();
+        let lbl = size_badge.clone();
+        let path_s = path.to_string();
+        let cb = on_changed.clone();
+        Rc::new(move |next_w: i32| {
+            let clamped = next_w.clamp(120, 1400);
+            *wc.borrow_mut() = clamped;
+            let next_h = ((clamped as f64) * aspect).round().clamp(60.0, 1200.0) as i32;
+            p.set_size_request(clamped, next_h);
+            ov.set_widget_name(&image_widget_name(clamped, &path_s));
+            lbl.set_label(&format!("{clamped} px"));
+            cb();
+        })
+    };
+
+    let shrink_btn = gtk4::Button::builder()
+        .icon_name("zoom-out-symbolic")
+        .tooltip_text("Smaller")
+        .build();
+    {
+        let wc = width_cell.clone();
+        let aw = apply_width.clone();
+        shrink_btn.connect_clicked(move |_| {
+            let cur = *wc.borrow();
+            aw(cur - 48);
+        });
+    }
+    let grow_btn = gtk4::Button::builder()
+        .icon_name("zoom-in-symbolic")
+        .tooltip_text("Larger")
+        .build();
+    {
+        let wc = width_cell.clone();
+        let aw = apply_width.clone();
+        grow_btn.connect_clicked(move |_| {
+            let cur = *wc.borrow();
+            aw(cur + 48);
+        });
+    }
+    let fs_btn = gtk4::Button::builder()
+        .icon_name("view-fullscreen-symbolic")
+        .tooltip_text("View Full Screen")
+        .build();
+    {
+        let tv_fs = text_view.clone();
+        let path_fs = path.to_string();
+        fs_btn.connect_clicked(move |_| {
+            show_fullscreen_image_viewer(&tv_fs, &path_fs);
+        });
+    }
+
+    action_pill.append(&shrink_btn);
+    action_pill.append(&grow_btn);
+    action_pill.append(&fs_btn);
+
+    // Drag gesture on the vertical pill handle
+    {
+        let drag = gtk4::GestureDrag::new();
+        let start_w = Rc::new(RefCell::new(initial_w));
+        let wc_b = width_cell.clone();
+        let sw_b = start_w.clone();
+        let dr_b = dragging.clone();
+        let br_b = badge_revealer.clone();
+        drag.connect_drag_begin(move |_, _, _| {
+            *sw_b.borrow_mut() = *wc_b.borrow();
+            *dr_b.borrow_mut() = true;
+            br_b.set_reveal_child(true);
+        });
+        let sw_u = start_w.clone();
+        let aw_u = apply_width.clone();
+        drag.connect_drag_update(move |_, dx, _| {
+            let base = *sw_u.borrow();
+            aw_u(base + dx.round() as i32);
+        });
+        let dr_e = dragging.clone();
+        let br_e = badge_revealer.clone();
+        drag.connect_drag_end(move |_, _, _| {
+            *dr_e.borrow_mut() = false;
+            br_e.set_reveal_child(false);
+        });
+        handle_bar.add_controller(drag);
+    }
+
+    // Hover motion controller reveals floating pill & right-edge resize handle
+    {
+        let motion = gtk4::EventControllerMotion::new();
+        let pr_e = pill_revealer.clone();
+        let hr_e = handle_revealer.clone();
+        motion.connect_enter(move |_, _, _| {
+            pr_e.set_reveal_child(true);
+            hr_e.set_reveal_child(true);
+        });
+        let pr_l = pill_revealer.clone();
+        let hr_l = handle_revealer.clone();
+        let dr_l = dragging.clone();
+        motion.connect_leave(move |_| {
+            if !*dr_l.borrow() {
+                pr_l.set_reveal_child(false);
+                hr_l.set_reveal_child(false);
+            }
+        });
+        overlay.add_controller(motion);
+    }
+
+    overlay.add_overlay(&pill_revealer);
+    overlay.add_overlay(&handle_revealer);
+    overlay.add_overlay(&badge_revealer);
+    text_view.add_child_at_anchor(&overlay, &anchor);
+}
+
+/// Modern dark-scrim full-screen lightbox viewer with floating bottom zoom pill,
+/// `Ctrl + Scroll` zooming, Fit-to-Screen toggle, top-right close button, and `Esc`.
+/// Preserves all editor state (cursor, selection, unsaved edits).
+fn show_fullscreen_image_viewer(anchor_view: &gtk4::TextView, path: &str) {
+    let parent = anchor_view
+        .root()
+        .and_then(|r| r.downcast::<gtk4::Window>().ok());
+    let (nat_w, nat_h) = gdk::Texture::from_filename(path)
+        .map(|t| (t.width().max(1), t.height().max(1)))
+        .unwrap_or((800, 600));
+
+    let viewer = gtk4::Window::builder()
+        .title("Image Viewer")
+        .modal(true)
+        .decorated(false)
+        .css_classes(["lightbox-window"])
+        .build();
+    if let Some(p) = &parent {
+        viewer.set_transient_for(Some(p));
+    }
+    viewer.fullscreen();
+
+    let zoom_pct = Rc::new(RefCell::new(100i32));
+    let is_fit = Rc::new(RefCell::new(true));
+
+    let pic = gtk4::Picture::for_filename(path);
+    pic.set_can_shrink(true);
+    pic.set_content_fit(gtk4::ContentFit::Contain);
+    pic.set_halign(gtk4::Align::Center);
+    pic.set_valign(gtk4::Align::Center);
+
+    let scroll = gtk4::ScrolledWindow::builder()
+        .child(&pic)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+
+    let zoom_lbl = gtk4::Button::builder()
+        .label("Fit")
+        .tooltip_text("Toggle Fit / 100%")
+        .build();
+
+    let apply_zoom: Rc<dyn Fn(Option<i32>)> = {
+        let p = pic.clone();
+        let lbl = zoom_lbl.clone();
+        let zp = zoom_pct.clone();
+        let fit = is_fit.clone();
+        Rc::new(move |pct: Option<i32>| match pct {
+            None => {
+                *fit.borrow_mut() = true;
+                p.set_size_request(-1, -1);
+                p.set_content_fit(gtk4::ContentFit::Contain);
+                lbl.set_label("Fit");
+            }
+            Some(raw) => {
+                *fit.borrow_mut() = false;
+                let clamped = raw.clamp(10, 500);
+                *zp.borrow_mut() = clamped;
+                let w = ((nat_w as f64) * (clamped as f64 / 100.0)).round() as i32;
+                let h = ((nat_h as f64) * (clamped as f64 / 100.0)).round() as i32;
+                p.set_size_request(w.max(16), h.max(16));
+                lbl.set_label(&format!("{clamped}%"));
+            }
+        })
+    };
+    apply_zoom(None);
+
+    // Floating bottom pill control bar
+    let pill = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(4)
+        .halign(gtk4::Align::Center)
+        .valign(gtk4::Align::End)
+        .margin_bottom(24)
+        .css_classes(["lightbox-pill"])
+        .build();
+
+    let zoom_out = gtk4::Button::builder()
+        .icon_name("zoom-out-symbolic")
+        .tooltip_text("Zoom Out")
+        .build();
+    {
+        let zp = zoom_pct.clone();
+        let az = apply_zoom.clone();
+        zoom_out.connect_clicked(move |_| {
+            let cur = *zp.borrow();
+            az(Some(cur - 25));
+        });
+    }
+    {
+        let fit = is_fit.clone();
+        let az = apply_zoom.clone();
+        zoom_lbl.connect_clicked(move |_| {
+            if *fit.borrow() {
+                az(Some(100));
+            } else {
+                az(None);
+            }
+        });
+    }
+    let zoom_in = gtk4::Button::builder()
+        .icon_name("zoom-in-symbolic")
+        .tooltip_text("Zoom In")
+        .build();
+    {
+        let zp = zoom_pct.clone();
+        let az = apply_zoom.clone();
+        zoom_in.connect_clicked(move |_| {
+            let cur = *zp.borrow();
+            az(Some(cur + 25));
+        });
+    }
+    let fit_btn = gtk4::Button::builder()
+        .label("Fit to Screen")
+        .tooltip_text("Fit image to window")
+        .build();
+    {
+        let az = apply_zoom.clone();
+        fit_btn.connect_clicked(move |_| az(None));
+    }
+
+    pill.append(&zoom_out);
+    pill.append(&zoom_lbl);
+    pill.append(&zoom_in);
+    pill.append(&fit_btn);
+
+    // Top-right floating circular close button
+    let close_btn = gtk4::Button::builder()
+        .icon_name("window-close-symbolic")
+        .tooltip_text("Close (Esc)")
+        .halign(gtk4::Align::End)
+        .valign(gtk4::Align::Start)
+        .margin_top(20)
+        .margin_end(20)
+        .css_classes(["lightbox-close-btn"])
+        .build();
+    {
+        let v = viewer.clone();
+        let av = anchor_view.clone();
+        close_btn.connect_clicked(move |_| {
+            v.close();
+            av.grab_focus();
+        });
+    }
+
+    // Ctrl + Mouse Wheel smooth zooming
+    let scroll_ctrl = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
+    {
+        let zp = zoom_pct.clone();
+        let az = apply_zoom.clone();
+        scroll_ctrl.connect_scroll(move |ctrl, _, dy| {
+            let mods = ctrl.current_event_state();
+            if mods.contains(gdk::ModifierType::CONTROL_MASK) {
+                let delta = if dy < 0.0 { 15 } else { -15 };
+                let cur = *zp.borrow();
+                az(Some(cur + delta));
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    viewer.add_controller(scroll_ctrl);
+
+    let key_ctrl = gtk4::EventControllerKey::new();
+    {
+        let v = viewer.clone();
+        let av = anchor_view.clone();
+        key_ctrl.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                v.close();
+                av.grab_focus();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    viewer.add_controller(key_ctrl);
+
+    let overlay = gtk4::Overlay::builder()
+        .child(&scroll)
+        .build();
+    overlay.add_overlay(&close_btn);
+    overlay.add_overlay(&pill);
+    viewer.set_child(Some(&overlay));
+    viewer.present();
 }
 
 /// Inserts or removes interactive checklist items across the current line or all selected lines.

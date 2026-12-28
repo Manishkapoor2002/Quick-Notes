@@ -76,3 +76,101 @@ checkbutton.note-check check:checked {
     opacity: 0.72;
     padding: 4px 14px;
 }
+
+/* Modern Notion/Craft-style embedded image frame & hover overlays */
+.note-image-frame {
+    border-radius: 10px;
+    border: 1px solid alpha(@window_fg_color, 0.10);
+    transition: border-color 140ms ease;
+}
+
+.note-image-frame:hover {
+    border-color: alpha(@accent_bg_color, 0.55);
+}
+
+.note-image-overlay-pill {
+    background-color: rgba(20, 20, 24, 0.74);
+    color: #f4f4f6;
+    border-radius: 999px;
+    padding: 2px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.note-image-overlay-pill button {
+    color: #f4f4f6;
+    min-width: 26px;
+    min-height: 26px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: transparent;
+}
+
+.note-image-overlay-pill button:hover {
+    background-color: rgba(255, 255, 255, 0.16);
+}
+
+.note-image-resize-bar {
+    min-width: 6px;
+    min-height: 44px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.88);
+    border: 1px solid rgba(20, 20, 24, 0.35);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.30);
+    transition: transform 120ms ease, background-color 120ms ease;
+}
+
+.note-image-resize-bar:hover {
+    background-color: @accent_bg_color;
+    border-color: rgba(255, 255, 255, 0.80);
+}
+
+.note-image-size-badge {
+    background-color: rgba(20, 20, 24, 0.82);
+    color: #f4f4f6;
+    border-radius: 999px;
+    padding: 3px 10px;
+    font-size: 0.76em;
+    font-weight: 600;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+/* Modern dark-scrim full-screen lightbox viewer */
+.lightbox-window {
+    background-color: #111114;
+    color: #f4f4f6;
+}
+
+.lightbox-pill {
+    background-color: rgba(30, 30, 36, 0.86);
+    color: #f4f4f6;
+    border-radius: 999px;
+    padding: 4px 8px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+}
+
+.lightbox-pill button {
+    color: #f4f4f6;
+    min-height: 30px;
+    min-width: 30px;
+    padding: 0 8px;
+    border-radius: 999px;
+    background: transparent;
+}
+
+.lightbox-pill button:hover {
+    background-color: rgba(255, 255, 255, 0.14);
+}
+
+.lightbox-close-btn {
+    background-color: rgba(30, 30, 36, 0.80);
+    color: #f4f4f6;
+    min-width: 36px;
+    min-height: 36px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.lightbox-close-btn:hover {
+    background-color: rgba(255, 255, 255, 0.18);
+}
