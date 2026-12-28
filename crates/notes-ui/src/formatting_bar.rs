@@ -13,8 +13,8 @@ use crate::rich_codec::{
     adjust_indent, apply_markdown_syntax_highlighting, clear_selection_fg_color,
     clear_selection_formatting, get_or_create_color_tag, handle_editor_enter,
     insert_checklist_at_cursor, insert_image_at_cursor, insert_or_apply_hyperlink,
-    insert_table_at_cursor, load_rich_doc, restore_cursor_offset, set_current_line_heading,
-    toggle_inline_tag, toggle_list_prefix,
+    insert_rich_doc_at_cursor, insert_table_at_cursor, load_rich_doc, restore_cursor_offset,
+    set_current_line_heading, toggle_inline_tag, toggle_list_prefix,
 };
 
 fn restore_undo_entry(
@@ -477,6 +477,21 @@ pub fn build_formatting_bar(
     }
     bar.append(&table_btn);
 
+    // Independent section-level Markdown editor tool
+    let md_btn = gtk4::Button::builder()
+        .label("MD")
+        .tooltip_text("Insert / Edit Markdown Section (Ctrl+Shift+M)")
+        .css_classes(["flat"])
+        .build();
+    {
+        let tv = text_view.clone();
+        let cb = on_checklist_toggled.clone();
+        md_btn.connect_clicked(move |_| {
+            show_markdown_section_dialog(&tv, cb.clone());
+        });
+    }
+    bar.append(&md_btn);
+
     // Clear formatting
     let clear_btn = gtk4::Button::builder()
         .icon_name("edit-clear-symbolic")
@@ -773,4 +788,174 @@ fn extend_selection_by_key(tv: &gtk4::TextView, key: gdk::Key) {
 
     buf.move_mark(&insert_mark, &iter);
     tv.scroll_mark_onscreen(&insert_mark);
+}
+
+/// Opens a section-level Markdown editor dialog with live rendered preview.
+/// Applies only the edited Markdown snippet at the cursor/selection without converting
+/// the entire note out of Rich mode.
+pub fn show_markdown_section_dialog(
+    target_view: &gtk4::TextView,
+    on_applied: Rc<dyn Fn()>,
+) {
+    use libadwaita as adw;
+    use adw::prelude::*;
+
+    let initial_md = target_view
+        .buffer()
+        .selection_bounds()
+        .map(|(s, e)| target_view.buffer().text(&s, &e, false).to_string())
+        .unwrap_or_default();
+
+    let parent = target_view
+        .root()
+        .and_then(|r| r.downcast::<gtk4::Window>().ok());
+
+    let win = adw::Window::builder()
+        .title("Markdown Section Tool")
+        .default_width(820)
+        .default_height(500)
+        .modal(true)
+        .build();
+    if let Some(p) = &parent {
+        win.set_transient_for(Some(p));
+    }
+
+    let header = adw::HeaderBar::new();
+    header.set_show_end_title_buttons(false);
+    header.set_show_start_title_buttons(false);
+
+    let cancel_btn = gtk4::Button::with_label("Cancel");
+    let apply_btn = gtk4::Button::builder()
+        .label(if initial_md.is_empty() {
+            "Insert Section"
+        } else {
+            "Apply to Selection"
+        })
+        .css_classes(["suggested-action"])
+        .build();
+    header.pack_start(&cancel_btn);
+    header.pack_end(&apply_btn);
+
+    let md_buf = gtk4::TextBuffer::new(Some(&crate::rich_codec::create_tag_table()));
+    let md_view = gtk4::TextView::builder()
+        .buffer(&md_buf)
+        .wrap_mode(gtk4::WrapMode::WordChar)
+        .monospace(true)
+        .left_margin(12)
+        .right_margin(12)
+        .top_margin(10)
+        .bottom_margin(10)
+        .hexpand(true)
+        .vexpand(true)
+        .css_classes(["md-raw-editor"])
+        .build();
+    md_view.buffer().set_text(&initial_md);
+    apply_markdown_syntax_highlighting(&md_view.buffer());
+
+    let md_scroll = gtk4::ScrolledWindow::builder()
+        .child(&md_view)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+    let md_col = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(4)
+        .build();
+    md_col.append(
+        &gtk4::Label::builder()
+            .label("Markdown Source")
+            .halign(gtk4::Align::Start)
+            .margin_start(12)
+            .margin_top(6)
+            .css_classes(["dim-label", "caption"])
+            .build(),
+    );
+    md_col.append(&md_scroll);
+
+    let pv_buf = gtk4::TextBuffer::new(Some(&crate::rich_codec::create_tag_table()));
+    let preview_view = gtk4::TextView::builder()
+        .buffer(&pv_buf)
+        .editable(false)
+        .cursor_visible(false)
+        .wrap_mode(gtk4::WrapMode::WordChar)
+        .left_margin(12)
+        .right_margin(12)
+        .top_margin(10)
+        .bottom_margin(10)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+    let init_doc = notes_core::markdown_to_rich_doc(&initial_md).1;
+    load_rich_doc(&preview_view, &init_doc, Rc::new(|| {}));
+
+    let prev_scroll = gtk4::ScrolledWindow::builder()
+        .child(&preview_view)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+    let prev_col = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(4)
+        .build();
+    prev_col.append(
+        &gtk4::Label::builder()
+            .label("Live Preview")
+            .halign(gtk4::Align::Start)
+            .margin_start(12)
+            .margin_top(6)
+            .css_classes(["dim-label", "caption"])
+            .build(),
+    );
+    prev_col.append(&prev_scroll);
+
+    let paned = gtk4::Paned::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .start_child(&md_col)
+        .end_child(&prev_col)
+        .position(400)
+        .wide_handle(true)
+        .vexpand(true)
+        .build();
+
+    let outer = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .build();
+    outer.append(&header);
+    outer.append(&paned);
+    win.set_content(Some(&outer));
+
+    // Live syntax highlighting + rendered preview updates
+    {
+        let pv = preview_view.clone();
+        md_view.buffer().connect_changed(move |buf| {
+            apply_markdown_syntax_highlighting(buf);
+            let txt = buf.text(&buf.start_iter(), &buf.end_iter(), false);
+            let doc = notes_core::markdown_to_rich_doc(&txt).1;
+            load_rich_doc(&pv, &doc, Rc::new(|| {}));
+        });
+    }
+
+    {
+        let w = win.clone();
+        cancel_btn.connect_clicked(move |_| {
+            w.close();
+        });
+    }
+    {
+        let w = win.clone();
+        let mv = md_view.clone();
+        let tv = target_view.clone();
+        let cb = on_applied.clone();
+        apply_btn.connect_clicked(move |_| {
+            let buf = mv.buffer();
+            let txt = buf.text(&buf.start_iter(), &buf.end_iter(), false);
+            let doc = notes_core::markdown_to_rich_doc(&txt).1;
+            insert_rich_doc_at_cursor(&tv, &doc, cb.clone());
+            w.close();
+            tv.grab_focus();
+        });
+    }
+
+    win.present();
+    md_view.grab_focus();
 }

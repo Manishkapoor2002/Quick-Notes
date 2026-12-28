@@ -1708,10 +1708,15 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                 && mods.contains(gdk::ModifierType::SHIFT_MASK)
                 && matches!(key, gdk::Key::m | gdk::Key::M)
             {
-                if wc.md_split_btn.is_active() || wc.md_raw_btn.is_active() {
-                    wc.rich_mode_btn.set_active(true);
-                } else {
-                    wc.md_split_btn.set_active(true);
+                if !is_selected_note_locked(&state) && wc.text_view.is_editable() {
+                    let s_cb = state.clone();
+                    let w_cb = wc.clone();
+                    crate::formatting_bar::show_markdown_section_dialog(
+                        &wc.text_view,
+                        Rc::new(move || {
+                            schedule_debounced_save(&s_cb, &w_cb);
+                        }),
+                    );
                 }
                 return glib::Propagation::Stop;
             }
@@ -2236,7 +2241,7 @@ fn set_editor_header_for_state(w: &HubWidgets, has_note: bool, in_trash: bool) {
     w.add_tag_btn.set_visible(show_note_actions);
     w.appearance_btn.set_visible(show_note_actions);
     w.popout_btn.set_visible(show_note_actions);
-    w.mode_pill.set_visible(show_note_actions);
+    w.mode_pill.set_visible(false);
     w.trash_btn.set_visible(show_note_actions);
     w.restore_btn.set_visible(has_note && in_trash);
     w.delete_perm_btn.set_visible(has_note && in_trash);
