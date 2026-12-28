@@ -615,6 +615,169 @@ pub fn load_rich_doc(
     buf.end_irreversible_action();
 }
 
+/// Inserts a `RichDoc` snippet at the current cursor position (replacing any active selection)
+/// without disturbing unrelated content elsewhere in the buffer.
+pub fn insert_rich_doc_at_cursor(
+    text_view: &gtk4::TextView,
+    doc: &RichDoc,
+    on_checklist_toggled: Rc<dyn Fn()>,
+) {
+    let buf = text_view.buffer();
+    let table = buf.tag_table();
+    let blocks = if doc.blocks.is_empty() {
+        vec![Block::paragraph("")]
+    } else {
+        doc.blocks.clone()
+    };
+
+    buf.begin_user_action();
+    if let Some((mut start, mut end)) = buf.selection_bounds() {
+        buf.delete(&mut start, &mut end);
+    }
+
+    let mark = buf.create_mark(None, &buf.iter_at_mark(&buf.get_insert()), false);
+    let mut ordered_counter = 0usize;
+
+    for (idx, block) in blocks.iter().enumerate() {
+        if idx > 0 {
+            let mut at = buf.iter_at_mark(&mark);
+            buf.insert(&mut at, "\n");
+        }
+
+        let line_start_offset = buf.iter_at_mark(&mark).offset();
+        let mut prefix_chars = 0i32;
+
+        match block.block_type {
+            BlockType::Checklist => {
+                ordered_counter = 0;
+                let checked = block.checked.unwrap_or(false);
+                let mut at = buf.iter_at_mark(&mark);
+                attach_check_button_with_state(
+                    text_view,
+                    &buf,
+                    &mut at,
+                    checked,
+                    on_checklist_toggled.clone(),
+                );
+                prefix_chars = 1;
+            }
+            BlockType::Bullet => {
+                ordered_counter = 0;
+                let mut at = buf.iter_at_mark(&mark);
+                buf.insert(&mut at, "• ");
+                prefix_chars = 2;
+            }
+            BlockType::Ordered => {
+                ordered_counter += 1;
+                let mut at = buf.iter_at_mark(&mark);
+                let prefix = format!("{ordered_counter}. ");
+                prefix_chars = char_len(&prefix) as i32;
+                buf.insert(&mut at, &prefix);
+            }
+            BlockType::Image => {
+                ordered_counter = 0;
+                if let Some(path) = &block.media_path {
+                    let mut at = buf.iter_at_mark(&mark);
+                    attach_image_widget(text_view, &buf, &mut at, path);
+                    prefix_chars = 1;
+                }
+            }
+            BlockType::Table => {
+                ordered_counter = 0;
+                if let Some(tbl) = &block.table {
+                    let mut at = buf.iter_at_mark(&mark);
+                    let editable = text_view.is_editable();
+                    attach_table_widget(
+                        text_view,
+                        &buf,
+                        &mut at,
+                        tbl.clone(),
+                        editable,
+                        on_checklist_toggled.clone(),
+                    );
+                    prefix_chars = 1;
+                }
+            }
+            _ => {
+                ordered_counter = 0;
+            }
+        }
+
+        let mut at = buf.iter_at_mark(&mark);
+        buf.insert(&mut at, &block.text);
+
+        let text_start_iter = buf.iter_at_offset(line_start_offset + prefix_chars);
+        let line_end_iter = buf.iter_at_mark(&mark);
+
+        match block.block_type {
+            BlockType::Heading => {
+                let tag_name = match block.level.unwrap_or(1) {
+                    1 => TAG_H1,
+                    2 => TAG_H2,
+                    _ => TAG_H3,
+                };
+                buf.apply_tag_by_name(tag_name, &text_start_iter, &line_end_iter);
+            }
+            BlockType::Code => {
+                buf.apply_tag_by_name(TAG_CODE_BLOCK, &text_start_iter, &line_end_iter);
+            }
+            BlockType::Checklist if block.checked.unwrap_or(false) => {
+                buf.apply_tag_by_name(TAG_CHECKED_DIM, &text_start_iter, &line_end_iter);
+            }
+            _ => {}
+        }
+
+        if block.indent > 0 {
+            let clamped = block.indent.min(4);
+            buf.apply_tag_by_name(
+                &format!("indent-{clamped}"),
+                &text_start_iter,
+                &line_end_iter,
+            );
+        }
+
+        let block_char_len = char_len(&block.text);
+        for span in &block.spans {
+            if span.start >= span.end || span.end > block_char_len {
+                continue;
+            }
+            let s_iter = buf.iter_at_offset(line_start_offset + prefix_chars + span.start as i32);
+            let e_iter = buf.iter_at_offset(line_start_offset + prefix_chars + span.end as i32);
+            for mark_kind in &span.marks {
+                let name = match mark_kind {
+                    Mark::Bold => TAG_BOLD,
+                    Mark::Italic => TAG_ITALIC,
+                    Mark::Underline => TAG_UNDERLINE,
+                    Mark::Strikethrough => TAG_STRIKETHROUGH,
+                    Mark::Code => TAG_CODE,
+                };
+                buf.apply_tag_by_name(name, &s_iter, &e_iter);
+            }
+            if let Some(fg) = &span.fg {
+                if let Some(tag) = get_or_create_color_tag(&table, true, fg) {
+                    buf.apply_tag(&tag, &s_iter, &e_iter);
+                }
+            }
+            if let Some(bg) = &span.bg {
+                if let Some(tag) = get_or_create_color_tag(&table, false, bg) {
+                    buf.apply_tag(&tag, &s_iter, &e_iter);
+                }
+            }
+            if let Some(url) = &span.link {
+                if let Some(tag) = get_or_create_link_tag(&table, url) {
+                    buf.apply_tag(&tag, &s_iter, &e_iter);
+                }
+            }
+        }
+    }
+
+    let final_iter = buf.iter_at_mark(&mark);
+    buf.place_cursor(&final_iter);
+    buf.delete_mark(&mark);
+    buf.end_user_action();
+    on_checklist_toggled();
+}
+
 /// Serializes `buf` back into a validated `RichDoc` AST using Unicode character offsets.
 pub fn extract_rich_doc(buf: &gtk4::TextBuffer) -> RichDoc {
     let line_count = buf.line_count();
