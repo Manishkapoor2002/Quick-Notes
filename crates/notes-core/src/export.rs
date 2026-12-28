@@ -77,17 +77,33 @@ pub fn rich_doc_to_markdown(title: &str, doc: &RichDoc) -> String {
             }
             BlockType::Image => {
                 if let Some(path) = &block.media_path {
-                    out.push_str(&format!("![image]({path})"));
+                    if let Some(w) = block.media_width {
+                        let clamped = w.clamp(120, 1400);
+                        out.push_str(&format!("![image]({path})<!-- qn-width:{clamped} -->"));
+                    } else {
+                        out.push_str(&format!("![image]({path})"));
+                    }
                 }
             }
             BlockType::Table => {
                 if let Some(table) = &block.table {
+                    let mut has_rich_meta = false;
                     for (r_idx, row) in table.rows.iter().enumerate() {
                         if r_idx > 0 {
                             out.push('\n');
                         }
                         out.push('|');
                         for cell in row {
+                            if cell.bold
+                                || cell.italic
+                                || cell.fg.is_some()
+                                || cell.align != crate::CellAlign::Left
+                                || cell.rowspan > 1
+                                || cell.colspan > 1
+                                || cell.merged_hidden
+                            {
+                                has_rich_meta = true;
+                            }
                             if !cell.merged_hidden {
                                 out.push(' ');
                                 out.push_str(&cell.text.replace('|', "\\|").replace('\n', " "));
@@ -103,6 +119,9 @@ pub fn rich_doc_to_markdown(title: &str, doc: &RichDoc) -> String {
                                 }
                             }
                         }
+                    }
+                    if has_rich_meta && let Ok(meta_json) = serde_json::to_string(table) {
+                        out.push_str(&format!("\n<!-- qn-table:{meta_json} -->"));
                     }
                 }
             }
@@ -135,6 +154,9 @@ fn render_inline_markdown(text: &str, spans: &[Span]) -> String {
         if span.marks.contains(&Mark::Code) {
             wrapped = format!("`{wrapped}`");
         }
+        if span.marks.contains(&Mark::Underline) {
+            wrapped = format!("<u>{wrapped}</u>");
+        }
         if span.marks.contains(&Mark::Strikethrough) {
             wrapped = format!("~~{wrapped}~~");
         }
@@ -143,6 +165,16 @@ fn render_inline_markdown(text: &str, spans: &[Span]) -> String {
         }
         if span.marks.contains(&Mark::Bold) {
             wrapped = format!("**{wrapped}**");
+        }
+        if let Some(bg) = &span.bg
+            && is_safe_color_token(bg)
+        {
+            wrapped = format!("<mark style=\"background:{bg}\">{wrapped}</mark>");
+        }
+        if let Some(fg) = &span.fg
+            && is_safe_color_token(fg)
+        {
+            wrapped = format!("<span style=\"color:{fg}\">{wrapped}</span>");
         }
         if let Some(url) = &span.link {
             wrapped = format!("[{wrapped}]({url})");
@@ -274,11 +306,34 @@ fn markdown_to_rich_doc_inner(raw: &str, extract_leading_h1_title: bool) -> (Str
                 line_idx += 1;
             }
             blocks.push(parse_md_table(&tbl_lines));
+            if line_idx < lines_vec.len()
+                && let Some(meta_raw) = lines_vec[line_idx]
+                    .trim()
+                    .strip_prefix("<!-- qn-table:")
+                    .and_then(|s| s.strip_suffix("-->"))
+                && let Ok(tbl_meta) = serde_json::from_str::<TableData>(meta_raw.trim())
+                && !tbl_meta.rows.is_empty()
+                && let Some(last) = blocks.last_mut()
+            {
+                last.table = Some(tbl_meta);
+                line_idx += 1;
+            }
             continue;
         }
 
-        // Standalone Markdown image: ![alt](path)
-        if let Some(rest) = t_trim.strip_prefix("![") {
+        // Standalone Markdown image: ![alt](path) with optional <!-- qn-width:NNN -->
+        let (img_part, media_width) = if let Some(comment_idx) = t_trim.find("<!-- qn-width:") {
+            let before = t_trim[..comment_idx].trim();
+            let rest_c = &t_trim[comment_idx + "<!-- qn-width:".len()..];
+            let parsed_w = rest_c
+                .find("-->")
+                .and_then(|end| rest_c[..end].trim().parse::<i32>().ok())
+                .map(|w| w.clamp(120, 1400));
+            (before, parsed_w)
+        } else {
+            (t_trim, None)
+        };
+        if let Some(rest) = img_part.strip_prefix("![") {
             if let Some(mid) = rest.find("](") {
                 if let Some(close) = rest[mid + 2..].rfind(')') {
                     let raw_target = rest[mid + 2..mid + 2 + close].trim();
@@ -290,6 +345,7 @@ fn markdown_to_rich_doc_inner(raw: &str, extract_leading_h1_title: bool) -> (Str
                         blocks.push(Block {
                             block_type: BlockType::Image,
                             media_path: Some(normalized.to_string()),
+                            media_width,
                             ..Default::default()
                         });
                         continue;
@@ -524,6 +580,80 @@ fn parse_inline_markdown(input: &str) -> (String, Vec<Span>) {
             }
         }
 
+        // Safe inline underline: <u>text</u>
+        if let Some(after) = rest.strip_prefix("<u>")
+            && let Some(end_u) = after.find("</u>")
+        {
+            let inner = &after[..end_u];
+            let start_char = char_len(&text);
+            text.push_str(inner);
+            let end_char = char_len(&text);
+            if start_char < end_char {
+                spans.push(Span {
+                    start: start_char,
+                    end: end_char,
+                    marks: vec![Mark::Underline],
+                    fg: None,
+                    bg: None,
+                    link: None,
+                });
+            }
+            rest = &after[end_u + 4..];
+            continue;
+        }
+
+        // Safe inline font color: <span style="color:#RRGGBB">text</span>
+        if let Some(after) = rest.strip_prefix("<span style=\"color:")
+            && let Some(q_end) = after.find("\">")
+            && let Some(close_span) = after[q_end + 2..].find("</span>")
+        {
+            let color = after[..q_end].trim();
+            if is_safe_color_token(color) {
+                let inner = &after[q_end + 2..q_end + 2 + close_span];
+                let start_char = char_len(&text);
+                text.push_str(inner);
+                let end_char = char_len(&text);
+                if start_char < end_char {
+                    spans.push(Span {
+                        start: start_char,
+                        end: end_char,
+                        marks: Vec::new(),
+                        fg: Some(color.to_string()),
+                        bg: None,
+                        link: None,
+                    });
+                }
+                rest = &after[q_end + 2 + close_span + 7..];
+                continue;
+            }
+        }
+
+        // Safe inline highlight color: <mark style="background:#RRGGBB">text</mark>
+        if let Some(after) = rest.strip_prefix("<mark style=\"background:")
+            && let Some(q_end) = after.find("\">")
+            && let Some(close_mark) = after[q_end + 2..].find("</mark>")
+        {
+            let color = after[..q_end].trim();
+            if is_safe_color_token(color) {
+                let inner = &after[q_end + 2..q_end + 2 + close_mark];
+                let start_char = char_len(&text);
+                text.push_str(inner);
+                let end_char = char_len(&text);
+                if start_char < end_char {
+                    spans.push(Span {
+                        start: start_char,
+                        end: end_char,
+                        marks: Vec::new(),
+                        fg: None,
+                        bg: Some(color.to_string()),
+                        link: None,
+                    });
+                }
+                rest = &after[q_end + 2 + close_mark + 7..];
+                continue;
+            }
+        }
+
         let matched = if let Some(after) = rest.strip_prefix("**") {
             after.find("**").map(|end| ("**", Mark::Bold, end))
         } else if let Some(after) = rest.strip_prefix("~~") {
@@ -560,6 +690,14 @@ fn parse_inline_markdown(input: &str) -> (String, Vec<Span>) {
     }
 
     (text, spans)
+}
+
+fn is_safe_color_token(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 32
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'#' | b',' | b'.' | b'(' | b')' | b' ' | b'%'))
 }
 
 fn sanitize_filename(name: &str) -> String {
