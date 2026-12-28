@@ -95,15 +95,25 @@ pub fn apply_note_style(
     }
 
     if !css.is_empty() {
-        if let Some(display) = gdk::Display::default() {
-            let provider = gtk4::CssProvider::new();
-            provider.load_from_string(&css);
-            gtk4::style_context_add_provider_for_display(
-                &display,
-                &provider,
-                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
-            );
+        thread_local! {
+            static STYLE_PROVIDERS: std::cell::RefCell<std::collections::HashMap<String, gtk4::CssProvider>> =
+                std::cell::RefCell::new(std::collections::HashMap::new());
         }
+        STYLE_PROVIDERS.with(|map| {
+            let mut m = map.borrow_mut();
+            if let Some(provider) = m.get(&class_name) {
+                provider.load_from_string(&css);
+            } else if let Some(display) = gdk::Display::default() {
+                let provider = gtk4::CssProvider::new();
+                provider.load_from_string(&css);
+                gtk4::style_context_add_provider_for_display(
+                    &display,
+                    &provider,
+                    gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+                );
+                m.insert(class_name.clone(), provider);
+            }
+        });
     }
 
     // Paragraph spacing & line height

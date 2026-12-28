@@ -486,6 +486,7 @@ pub fn load_rich_doc(
         doc.blocks.clone()
     };
 
+    let mut ordered_counter = 0usize;
     for (idx, block) in blocks.iter().enumerate() {
         if idx > 0 {
             let mut end = buf.end_iter();
@@ -497,6 +498,7 @@ pub fn load_rich_doc(
 
         match block.block_type {
             BlockType::Checklist => {
+                ordered_counter = 0;
                 let checked = block.checked.unwrap_or(false);
                 let mut iter = buf.end_iter();
                 attach_check_button_with_state(
@@ -509,17 +511,20 @@ pub fn load_rich_doc(
                 prefix_chars = 1; // \u{FFFC}
             }
             BlockType::Bullet => {
+                ordered_counter = 0;
                 let mut iter = buf.end_iter();
                 buf.insert(&mut iter, "• ");
                 prefix_chars = 2;
             }
             BlockType::Ordered => {
+                ordered_counter += 1;
                 let mut iter = buf.end_iter();
-                let prefix = format!("{}. ", idx + 1);
+                let prefix = format!("{ordered_counter}. ");
                 prefix_chars = char_len(&prefix) as i32;
                 buf.insert(&mut iter, &prefix);
             }
             BlockType::Image => {
+                ordered_counter = 0;
                 if let Some(path) = &block.media_path {
                     let mut iter = buf.end_iter();
                     attach_image_widget(
@@ -534,6 +539,7 @@ pub fn load_rich_doc(
                 }
             }
             BlockType::Table => {
+                ordered_counter = 0;
                 if let Some(tbl) = &block.table {
                     let mut iter = buf.end_iter();
                     let editable = text_view.is_editable();
@@ -548,7 +554,9 @@ pub fn load_rich_doc(
                     prefix_chars = 1;
                 }
             }
-            _ => {}
+            _ => {
+                ordered_counter = 0;
+            }
         }
 
         let mut iter = buf.end_iter();
