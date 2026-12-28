@@ -168,7 +168,7 @@ pub fn build_formatting_bar(
         "Strikethrough (Ctrl+Shift+X)",
         TAG_STRIKETHROUGH,
     );
-    add_inline_btn("text-x-generic-symbolic", "Inline Code", TAG_CODE);
+    add_inline_btn("qn-code-symbolic", "Inline Code", TAG_CODE);
 
     bar.append(&gtk4::Separator::new(gtk4::Orientation::Vertical));
 
@@ -287,7 +287,7 @@ pub fn build_formatting_bar(
         hl_box.append(&b);
     }
     let hl_btn = gtk4::MenuButton::builder()
-        .icon_name("applications-graphics-symbolic")
+        .icon_name("qn-highlight-symbolic")
         .tooltip_text("Highlight Color")
         .popover(&hl_pop)
         .css_classes(["flat"])
@@ -345,7 +345,7 @@ pub fn build_formatting_bar(
         fg_box.append(&b);
     }
     let fg_btn = gtk4::MenuButton::builder()
-        .icon_name("color-select-symbolic")
+        .icon_name("qn-text-color-symbolic")
         .tooltip_text("Font Color (Multiple colors per note)")
         .popover(&fg_pop)
         .css_classes(["flat"])
@@ -378,7 +378,7 @@ pub fn build_formatting_bar(
 
     // Text Wrapping toggle
     let wrap_btn = gtk4::ToggleButton::builder()
-        .icon_name("view-wrapped-symbolic")
+        .icon_name("qn-wrap-text-symbolic")
         .tooltip_text("Toggle Text Wrapping")
         .active(text_view.wrap_mode() != gtk4::WrapMode::None)
         .css_classes(["flat"])
@@ -456,7 +456,7 @@ pub fn build_formatting_bar(
 
     // Insert Table
     let table_btn = gtk4::Button::builder()
-        .icon_name("view-grid-symbolic")
+        .icon_name("qn-table-symbolic")
         .tooltip_text("Insert Table (Rows × Columns)")
         .css_classes(["flat"])
         .build();
@@ -476,7 +476,7 @@ pub fn build_formatting_bar(
 
     // Independent section-level Markdown editor tool
     let md_btn = gtk4::Button::builder()
-        .label("MD")
+        .icon_name("qn-markdown-symbolic")
         .tooltip_text("Insert / Edit Markdown Section (Ctrl+Shift+M)")
         .css_classes(["flat"])
         .build();
@@ -491,7 +491,7 @@ pub fn build_formatting_bar(
 
     // Clear formatting
     let clear_btn = gtk4::Button::builder()
-        .icon_name("edit-clear-symbolic")
+        .icon_name("qn-clear-format-symbolic")
         .tooltip_text("Clear Formatting")
         .css_classes(["flat"])
         .build();
