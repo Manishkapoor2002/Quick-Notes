@@ -9,5 +9,6 @@
 /docs-site/
 /docs-site.html
 *.html
+/Agent.md
 /CLAUDE.md
 /graphify-out/
