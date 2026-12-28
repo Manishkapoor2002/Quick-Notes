@@ -48,8 +48,8 @@ pub fn apply_note_style(
     surface_widget.add_css_class(&class_name);
 
     let mut css = String::new();
-    if let Some(bg) = &style.bg_color {
-        if !bg.is_empty() && gdk::RGBA::parse(bg).is_ok() {
+    if let Some(bg) = &style.bg_color
+        && !bg.is_empty() && gdk::RGBA::parse(bg).is_ok() {
             let dark_bg = NOTE_COLOR_PRESETS
                 .iter()
                 .find(|(_, l, _)| *l == bg.as_str())
@@ -72,7 +72,6 @@ pub fn apply_note_style(
                  @media (prefers-color-scheme: dark) {{ .{class_name} {{ background-color: {dark_bg}; color: {fg_dark}; }} }}\n"
             ));
         }
-    }
 
     if style.font_family.is_some() || style.font_size_pt.is_some() {
         let mut font_rules = String::new();
@@ -459,7 +458,7 @@ pub fn show_preferences_dialog(
 
     let os_row = adw::ActionRow::builder()
         .title("Detected OS")
-        .subtitle(&format!(
+        .subtitle(format!(
             "{} ({:?})",
             distro_guidance.os.pretty_name, distro_guidance.ecosystem
         ))

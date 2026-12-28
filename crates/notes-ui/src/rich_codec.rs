@@ -450,8 +450,8 @@ pub fn attach_link_click_handler(text_view: &gtk4::TextView) {
         let (bx, by) = tv.window_to_buffer_coords(gtk4::TextWindowType::Widget, x as i32, y as i32);
         if let Some(iter) = tv.iter_at_location(bx, by) {
             for tag in iter.tags() {
-                if let Some(name) = tag.name() {
-                    if let Some(url) = name.strip_prefix("link:") {
+                if let Some(name) = tag.name()
+                    && let Some(url) = name.strip_prefix("link:") {
                         let parent = tv.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
                         gtk4::UriLauncher::new(url).launch(
                             parent.as_ref(),
@@ -460,7 +460,6 @@ pub fn attach_link_click_handler(text_view: &gtk4::TextView) {
                         );
                         break;
                     }
-                }
             }
         }
     });
@@ -611,21 +610,18 @@ pub fn load_rich_doc(
                 };
                 buf.apply_tag_by_name(name, &s_iter, &e_iter);
             }
-            if let Some(fg) = &span.fg {
-                if let Some(tag) = get_or_create_color_tag(&table, true, fg) {
+            if let Some(fg) = &span.fg
+                && let Some(tag) = get_or_create_color_tag(&table, true, fg) {
                     buf.apply_tag(&tag, &s_iter, &e_iter);
                 }
-            }
-            if let Some(bg) = &span.bg {
-                if let Some(tag) = get_or_create_color_tag(&table, false, bg) {
+            if let Some(bg) = &span.bg
+                && let Some(tag) = get_or_create_color_tag(&table, false, bg) {
                     buf.apply_tag(&tag, &s_iter, &e_iter);
                 }
-            }
-            if let Some(url) = &span.link {
-                if let Some(tag) = get_or_create_link_tag(&table, url) {
+            if let Some(url) = &span.link
+                && let Some(tag) = get_or_create_link_tag(&table, url) {
                     buf.apply_tag(&tag, &s_iter, &e_iter);
                 }
-            }
         }
     }
 
@@ -777,21 +773,18 @@ pub fn insert_rich_doc_at_cursor(
                 };
                 buf.apply_tag_by_name(name, &s_iter, &e_iter);
             }
-            if let Some(fg) = &span.fg {
-                if let Some(tag) = get_or_create_color_tag(&table, true, fg) {
+            if let Some(fg) = &span.fg
+                && let Some(tag) = get_or_create_color_tag(&table, true, fg) {
                     buf.apply_tag(&tag, &s_iter, &e_iter);
                 }
-            }
-            if let Some(bg) = &span.bg {
-                if let Some(tag) = get_or_create_color_tag(&table, false, bg) {
+            if let Some(bg) = &span.bg
+                && let Some(tag) = get_or_create_color_tag(&table, false, bg) {
                     buf.apply_tag(&tag, &s_iter, &e_iter);
                 }
-            }
-            if let Some(url) = &span.link {
-                if let Some(tag) = get_or_create_link_tag(&table, url) {
+            if let Some(url) = &span.link
+                && let Some(tag) = get_or_create_link_tag(&table, url) {
                     buf.apply_tag(&tag, &s_iter, &e_iter);
                 }
-            }
         }
     }
 
@@ -854,12 +847,11 @@ pub fn extract_rich_doc(buf: &gtk4::TextBuffer) -> RichDoc {
             if raw_line.starts_with("• ") {
                 block_type = BlockType::Bullet;
                 prefix_chars = 2;
-            } else if let Some(dot_pos) = raw_line.find(". ") {
-                if dot_pos > 0 && raw_line[..dot_pos].chars().all(|c| c.is_ascii_digit()) {
+            } else if let Some(dot_pos) = raw_line.find(". ")
+                && dot_pos > 0 && raw_line[..dot_pos].chars().all(|c| c.is_ascii_digit()) {
                     block_type = BlockType::Ordered;
                     prefix_chars = (dot_pos + 2) as i32;
                 }
-            }
         }
 
         let mut text_start = line_start;
@@ -1675,8 +1667,8 @@ pub fn toggle_list_prefix(buf: &gtk4::TextBuffer, ordered: bool) {
             buf.delete(&mut start, &mut prefix_end);
         }
 
-        if !all_match_target {
-            if let Some(mut fresh_start) = buf.iter_at_line(line) {
+        if !all_match_target
+            && let Some(mut fresh_start) = buf.iter_at_line(line) {
                 let prefix = if ordered {
                     format!("{}. ", idx + 1)
                 } else {
@@ -1684,7 +1676,6 @@ pub fn toggle_list_prefix(buf: &gtk4::TextBuffer, ordered: bool) {
                 };
                 buf.insert(&mut fresh_start, &prefix);
             }
-        }
     }
     buf.end_user_action();
 }

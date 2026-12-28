@@ -276,12 +276,11 @@ pub fn build_formatting_bar(
         let cb = on_checklist_toggled.clone();
         b.connect_clicked(move |_| {
             let buf = tv.buffer();
-            if let Some((start, end)) = buf.selection_bounds() {
-                if let Some(tag) = get_or_create_color_tag(&buf.tag_table(), false, hex) {
+            if let Some((start, end)) = buf.selection_bounds()
+                && let Some(tag) = get_or_create_color_tag(&buf.tag_table(), false, hex) {
                     buf.apply_tag(&tag, &start, &end);
                     cb();
                 }
-            }
             pop.popdown();
             tv.grab_focus();
         });
@@ -420,15 +419,13 @@ pub fn build_formatting_bar(
             let tv_c = tv.clone();
             let cb_c = cb.clone();
             dialog.open(parent.as_ref(), None::<&gtk4::gio::Cancellable>, move |res| {
-                if let Ok(file) = res {
-                    if let Some(src_path) = file.path() {
-                        if let Ok(saved) = notes_desktop::screenshot::import_image_to_media(&src_path) {
+                if let Ok(file) = res
+                    && let Some(src_path) = file.path()
+                        && let Ok(saved) = notes_desktop::screenshot::import_image_to_media(&src_path) {
                             insert_image_at_cursor(&tv_c, &saved);
                             cb_c();
                             tv_c.grab_focus();
                         }
-                    }
-                }
             });
         });
     }
@@ -652,8 +649,8 @@ pub fn attach_editor_shortcuts(
             on_checklist_toggled();
             return glib::Propagation::Stop;
         }
-        if matches_shortcut(key, mods, &cfg.hyperlink) {
-            if tv.is_editable() {
+        if matches_shortcut(key, mods, &cfg.hyperlink)
+            && tv.is_editable() {
                 let has_sel = tv.buffer().selection_bounds().is_some();
                 let tv_c = tv.clone();
                 let cb_c = on_checklist_toggled.clone();
@@ -665,17 +662,15 @@ pub fn attach_editor_shortcuts(
                 });
                 return glib::Propagation::Stop;
             }
-        }
-        if matches_shortcut(key, mods, &cfg.cut) {
-            if tv.is_editable() {
+        if matches_shortcut(key, mods, &cfg.cut)
+            && tv.is_editable() {
                 tv.emit_cut_clipboard();
                 on_checklist_toggled();
                 return glib::Propagation::Stop;
             }
-        }
-        if has_ctrl && !has_shift && matches!(key, gdk::Key::v | gdk::Key::V) {
-            if tv.is_editable() {
-                if let Some(display) = gdk::Display::default() {
+        if has_ctrl && !has_shift && matches!(key, gdk::Key::v | gdk::Key::V)
+            && tv.is_editable()
+                && let Some(display) = gdk::Display::default() {
                     let clipboard = display.clipboard();
                     let formats = clipboard.formats();
                     let has_image = formats.contains_type(gdk::Texture::static_type())
@@ -686,22 +681,18 @@ pub fn attach_editor_shortcuts(
                         let tv_c = tv.clone();
                         let cb_c = on_checklist_toggled.clone();
                         clipboard.read_texture_async(None::<&gtk4::gio::Cancellable>, move |res| {
-                            if let Ok(Some(texture)) = res {
-                                if let Ok(dest) = notes_desktop::screenshot::new_media_png_path() {
-                                    if texture.save_to_png(&dest).is_ok() {
+                            if let Ok(Some(texture)) = res
+                                && let Ok(dest) = notes_desktop::screenshot::new_media_png_path()
+                                    && texture.save_to_png(&dest).is_ok() {
                                         let _ = notes_desktop::screenshot::lock_media_file_perms(&dest);
                                         insert_image_at_cursor(&tv_c, &dest);
                                         cb_c();
                                         tv_c.grab_focus();
                                     }
-                                }
-                            }
                         });
                         return glib::Propagation::Stop;
                     }
                 }
-            }
-        }
 
         if has_ctrl && has_shift {
             match key {
@@ -734,12 +725,10 @@ pub fn attach_editor_shortcuts(
             && !has_ctrl
             && !has_shift
             && tv.is_editable()
-        {
-            if handle_editor_enter(&tv, on_checklist_toggled.clone()) {
+            && handle_editor_enter(&tv, on_checklist_toggled.clone()) {
                 on_checklist_toggled();
                 return glib::Propagation::Stop;
             }
-        }
 
         glib::Propagation::Proceed
     });

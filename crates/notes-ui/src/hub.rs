@@ -1033,11 +1033,10 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
             verify_system_password_async(move |res| {
                 if res.is_ok() {
                     let db = state_auth.borrow().db.clone();
-                    if let Ok(Some(note)) = db.get_note(note_id) {
-                        if let Some(fid) = note.folder_id {
+                    if let Ok(Some(note)) = db.get_note(note_id)
+                        && let Some(fid) = note.folder_id {
                             state_auth.borrow_mut().unlocked_folders.insert(fid);
                         }
-                    }
                     state_auth.borrow_mut().unlocked_notes.insert(note_id);
                     refresh_folders(&state_auth, &wc_auth);
                     refresh_notes_list(&state_auth, &wc_auth);
@@ -1331,11 +1330,10 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                     let do_move = move |st_m: Rc<RefCell<HubState>>, wc_m: HubWidgets| {
                         let db_m = st_m.borrow().db.clone();
                         if db_m.set_note_folder(note_id, target_fid).is_ok() {
-                            if let Some(tfid) = target_fid {
-                                if target_locked {
+                            if let Some(tfid) = target_fid
+                                && target_locked {
                                     st_m.borrow_mut().unlocked_folders.insert(tfid);
                                 }
-                            }
                             refresh_folders(&st_m, &wc_m);
                             refresh_notes_list(&st_m, &wc_m);
                         }
@@ -1443,11 +1441,10 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                 .initial_name("note.md")
                 .build();
             dialog.save(Some(&win), None::<&gtk4::gio::Cancellable>, move |res| {
-                if let Ok(file) = res {
-                    if let Some(path) = file.path() {
+                if let Ok(file) = res
+                    && let Some(path) = file.path() {
                         let _ = std::fs::write(path, content.as_bytes());
                     }
-                }
             });
         });
     }
@@ -1473,11 +1470,10 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                 ))
                 .build();
             dialog.save(Some(&win), None::<&gtk4::gio::Cancellable>, move |res| {
-                if let Ok(file) = res {
-                    if let Some(path) = file.path() {
+                if let Ok(file) = res
+                    && let Some(path) = file.path() {
                         let _ = export_note_to_pdf(&title, &doc, &path);
                     }
-                }
             });
         });
     }
@@ -1504,11 +1500,10 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                 .initial_name("note.txt")
                 .build();
             dialog.save(Some(&win), None::<&gtk4::gio::Cancellable>, move |res| {
-                if let Ok(file) = res {
-                    if let Some(path) = file.path() {
+                if let Ok(file) = res
+                    && let Some(path) = file.path() {
                         let _ = std::fs::write(path, content.as_bytes());
                     }
-                }
             });
         });
     }
@@ -1534,11 +1529,10 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                 ))
                 .build();
             dialog.save(Some(&win), None::<&gtk4::gio::Cancellable>, move |res| {
-                if let Ok(file) = res {
-                    if let Some(path) = file.path() {
+                if let Ok(file) = res
+                    && let Some(path) = file.path() {
                         let _ = export_note_to_pdf(&title, &doc, &path);
                     }
-                }
             });
         });
     }
@@ -1589,11 +1583,10 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                 .initial_name("quicknotes-export.zip")
                 .build();
             dialog.save(Some(&win), None::<&gtk4::gio::Cancellable>, move |res| {
-                if let Ok(file) = res {
-                    if let Some(path) = file.path() {
+                if let Ok(file) = res
+                    && let Some(path) = file.path() {
                         let _ = export_notes_to_zip(&path, &notes, &folders);
                     }
-                }
             });
         });
     }
@@ -1611,8 +1604,8 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
             let wc = wc.clone();
             dialog.open(Some(&win), None::<&gtk4::gio::Cancellable>, move |res| {
                 const MAX_IMPORT_BYTES: usize = 10 * 1024 * 1024; // 10 MiB
-                if let Ok(file) = res {
-                    if let Some(path) = file.path() {
+                if let Ok(file) = res
+                    && let Some(path) = file.path() {
                         let db = state.borrow().db.clone();
                         let (tx, rx) = std::sync::mpsc::sync_channel::<Option<i64>>(1);
                         std::thread::spawn(move || {
@@ -1664,7 +1657,6 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                             }
                         });
                     }
-                }
             });
         });
     }
@@ -2306,8 +2298,8 @@ fn build_note_card_row(
 
     let accent = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     accent.add_css_class("note-accent-bar");
-    if let Some(hex) = &item.bg_color {
-        if gdk::RGBA::parse(hex).is_ok() {
+    if let Some(hex) = &item.bg_color
+        && gdk::RGBA::parse(hex).is_ok() {
             let cls = format!("note-accent-{}", item.id);
             accent.add_css_class(&cls);
             let css = format!(".{cls} {{ background-color: {hex}; }}");
@@ -2331,7 +2323,6 @@ fn build_note_card_row(
                 }
             });
         }
-    }
     hbox.append(&accent);
 
     let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
@@ -2507,11 +2498,11 @@ fn build_note_card_row(
 
     hbox.append(&vbox);
 
-    let row = gtk4::ListBoxRow::builder()
+    
+    gtk4::ListBoxRow::builder()
         .child(&hbox)
         .name(item.id.to_string())
-        .build();
-    row
+        .build()
 }
 
 fn build_trashed_folder_row(
@@ -2876,7 +2867,7 @@ fn is_note_effectively_locked_ref(
     folders: &[notes_core::Folder],
 ) -> bool {
     let note_locked = note.is_locked && !state.unlocked_notes.contains(&note.id);
-    let folder_locked = note.folder_id.map_or(false, |fid| {
+    let folder_locked = note.folder_id.is_some_and(|fid| {
         folders.iter().any(|f| f.id == fid && f.is_locked)
             && !state.unlocked_folders.contains(&fid)
     });

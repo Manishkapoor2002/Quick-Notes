@@ -110,11 +110,10 @@ pub fn build_table_widget(
                     if cell.italic {
                         css.push_str("font-style: italic; ");
                     }
-                    if let Some(fg) = &cell.fg {
-                        if gdk::RGBA::parse(fg).is_ok() {
+                    if let Some(fg) = &cell.fg
+                        && gdk::RGBA::parse(fg).is_ok() {
                             css.push_str(&format!("color: {fg}; "));
                         }
-                    }
                     css.push('}');
                     let provider = gtk4::CssProvider::new();
                     provider.load_from_string(&css);
@@ -240,7 +239,7 @@ pub fn build_table_widget(
             {
                 let mut tbl = d.borrow_mut();
                 if tbl.rows.len() > 1 {
-                    let r = (*act.borrow()).0.min(tbl.rows.len() - 1);
+                    let r = act.borrow().0.min(tbl.rows.len() - 1);
                     tbl.rows.remove(r);
                     if r < tbl.row_heights.len() {
                         tbl.row_heights.remove(r);
@@ -277,7 +276,7 @@ pub fn build_table_widget(
                 let mut tbl = d.borrow_mut();
                 let cols = tbl.rows.first().map_or(1, |r| r.len());
                 if cols > 1 {
-                    let c = (*act.borrow()).1.min(cols - 1);
+                    let c = act.borrow().1.min(cols - 1);
                     for row in &mut tbl.rows {
                         if c < row.len() {
                             row.remove(c);

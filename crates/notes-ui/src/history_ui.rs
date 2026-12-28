@@ -295,8 +295,8 @@ pub fn show_folder_history_dialog(
                     .unwrap_or_default();
                 let kind = if rev.is_manual { "Manual" } else { "Auto" };
                 let row = adw::ActionRow::builder()
-                    .title(&format!("Folder \"{}\" (v#{})", rev.name, rev.id))
-                    .subtitle(&format!("{ts} • {kind} • {}", rev.change_summary))
+                    .title(format!("Folder \"{}\" (v#{})", rev.name, rev.id))
+                    .subtitle(format!("{ts} • {kind} • {}", rev.change_summary))
                     .use_markup(false)
                     .build();
                 let restore_btn = gtk4::Button::builder()

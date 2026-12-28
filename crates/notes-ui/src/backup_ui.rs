@@ -160,14 +160,13 @@ pub fn build_backups_preferences_page(
                 let db3 = db2.clone();
                 let row3 = row2.clone();
                 dialog.select_folder(Some(&win_d), None::<&gtk4::gio::Cancellable>, move |res| {
-                    if let Ok(file) = res {
-                        if let Some(path) = file.path() {
+                    if let Ok(file) = res
+                        && let Some(path) = file.path() {
                             let s = path.to_string_lossy().to_string();
                             row3.set_subtitle(&s);
                             p3.borrow_mut().backup_dir = Some(s);
                             save_backup_policy(&db3, &p3.borrow());
                         }
-                    }
                 });
             };
             if db_has_locked_items(&db_c) {
@@ -250,8 +249,8 @@ pub fn build_backups_preferences_page(
                     None => String::new(),
                 };
                 let row = adw::ActionRow::builder()
-                    .title(&format!("{local_ts} — {name}"))
-                    .subtitle(&format!("{tier_lbl} • {size_kb:.1} KiB{counts_str} • Verified"))
+                    .title(format!("{local_ts} — {name}"))
+                    .subtitle(format!("{tier_lbl} • {size_kb:.1} KiB{counts_str} • Verified"))
                     .use_markup(false)
                     .build();
 
@@ -352,11 +351,10 @@ pub fn build_backups_preferences_page(
                                 let p_del = p_exec.clone();
                                 let slot_r = slot_exec.clone();
                                 let do_delete = move || {
-                                    if std::fs::remove_file(&p_del).is_ok() {
-                                        if let Some(rf) = slot_r.borrow().as_ref() {
+                                    if std::fs::remove_file(&p_del).is_ok()
+                                        && let Some(rf) = slot_r.borrow().as_ref() {
                                             rf();
                                         }
-                                    }
                                 };
                                 if db_has_locked_items(&db_exec) {
                                     verify_system_password_async(move |res| {
