@@ -181,7 +181,51 @@ impl Block {
     }
 }
 
+/// A completed move, expressed in block indices before and after removal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockMove {
+    pub from: usize,
+    pub to: usize,
+}
+
+impl BlockMove {
+    /// Follow a caret or selection endpoint through this permutation.
+    pub fn map_index(self, index: usize) -> usize {
+        if index == self.from {
+            self.to
+        } else if self.from < index && index <= self.to {
+            index - 1
+        } else if self.to <= index && index < self.from {
+            index + 1
+        } else {
+            index
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveResult {
+    Invalid,
+    Unchanged,
+    Moved(BlockMove),
+}
+
 impl RichDoc {
+    /// Insert a complete block into a gap in the original sequence.
+    /// Gap zero precedes the first block, and gap len follows the last.
+    pub fn move_block(&mut self, source: usize, gap: usize) -> MoveResult {
+        if source >= self.blocks.len() || gap > self.blocks.len() {
+            return MoveResult::Invalid;
+        }
+        let to = if gap > source { gap - 1 } else { gap };
+        if source == to {
+            return MoveResult::Unchanged;
+        }
+        let block = self.blocks.remove(source);
+        self.blocks.insert(to, block);
+        MoveResult::Moved(BlockMove { from: source, to })
+    }
+
     /// Creates an empty `RichDoc` containing a single empty paragraph.
     pub fn empty() -> Self {
         Self {

@@ -150,7 +150,9 @@ fn markdown_and_zip_export_import_roundtrip() {
     let txt = rich_doc_to_plain_text("My Note", &doc);
     assert!(txt.contains("[x] Buy milk"));
 
-    // Bulk ZIP export
+    // Bulk ZIP export follows the moved sequence.
+    let mut doc = doc;
+    doc.move_block(3, 0);
     let tmp = std::env::temp_dir().join("quicknotes_test_export.zip");
     let note = Note {
         id: 1,
@@ -180,7 +182,13 @@ fn markdown_and_zip_export_import_roundtrip() {
     };
     let count = export_notes_to_zip(&tmp, &[note.clone()], &[folder]).unwrap();
     assert_eq!(count, 1);
-    assert!(tmp.exists());
+    {
+        use std::io::Read;
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&tmp).unwrap()).unwrap();
+        let mut md = String::new();
+        zip.by_index(0).unwrap().read_to_string(&mut md).unwrap();
+        assert!(md.find("Write tests").unwrap() < md.find("Section 🚀").unwrap());
+    }
     let _ = std::fs::remove_file(&tmp);
 
     // Locked notes and notes inside locked folders must be excluded from bulk ZIP export
@@ -314,4 +322,64 @@ fn markdown_rich_features_roundtrip() {
     let ptbl = parsed.blocks[2].table.as_ref().expect("table preserved");
     assert!(ptbl.rows[0][0].bold);
     assert_eq!(ptbl.rows[0][0].fg.as_deref(), Some("#e95420"));
+}
+
+#[test]
+fn every_block_and_original_gap_preserves_the_other_blocks() {
+    use notes_core::MoveResult;
+    for n in 0..=9 {
+        let mut original = RichDoc::empty();
+        original.blocks = (0..n).map(|i| Block::paragraph(i.to_string())).collect();
+        for from in 0..=n {
+            for gap in 0..=n + 1 {
+                let mut doc = original.clone();
+                let result = doc.move_block(from, gap);
+                if from == n || gap > n {
+                    assert_eq!(result, MoveResult::Invalid);
+                } else if gap == from || gap == from + 1 {
+                    assert_eq!(result, MoveResult::Unchanged);
+                } else {
+                    let MoveResult::Moved(m) = result else {
+                        panic!("missing move")
+                    };
+                    let mut expected = original.blocks.clone();
+                    expected.insert(gap, original.blocks[from].clone());
+                    expected.remove(from + usize::from(gap <= from));
+                    assert_eq!(doc.blocks, expected);
+                    for i in 0..n {
+                        assert_eq!(doc.blocks[m.map_index(i)], original.blocks[i]);
+                    }
+                    let inverse_gap = from + usize::from(from > m.to);
+                    doc.move_block(m.to, inverse_gap);
+                }
+                assert_eq!(doc, original);
+            }
+        }
+    }
+}
+
+#[test]
+fn moving_identical_labels_preserves_metadata_and_export_order() {
+    let mut first = Block::checklist("same", true);
+    first.spans.push(Span {
+        start: 0,
+        end: 4,
+        marks: vec![Mark::Bold],
+        fg: None,
+        bg: None,
+        link: None,
+    });
+    let second = Block::checklist("same", false);
+    let mut doc = RichDoc::empty();
+    doc.blocks = vec![first.clone(), Block::paragraph("界🙂"), second.clone()];
+    doc.move_block(0, 3);
+    assert_eq!(doc.blocks[1], second);
+    assert_eq!(doc.blocks[2], first);
+    assert_eq!(RichDoc::from_json(&doc.to_json().unwrap()).unwrap(), doc);
+    for export in [
+        rich_doc_to_markdown("", &doc),
+        rich_doc_to_plain_text("", &doc),
+    ] {
+        assert!(export.find("界🙂").unwrap() < export.find("same").unwrap());
+    }
 }

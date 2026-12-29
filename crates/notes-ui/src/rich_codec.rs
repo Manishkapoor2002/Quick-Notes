@@ -16,6 +16,7 @@ pub struct UndoEntry {
     pub doc: RichDoc,
     pub style: NoteStyle,
     pub cursor_offset: i32,
+    pub selection_bound: i32,
 }
 
 /// Full-document `RichDoc` undo/redo stack covering text, tags, colors, images, screenshots,
@@ -25,6 +26,10 @@ pub struct DocUndoStack {
     undo: Vec<UndoEntry>,
     redo: Vec<UndoEntry>,
     pub restoring: bool,
+    // Buffer rebuilds emit many changed signals before their anchors are ready.
+    pub rendering: bool,
+    pub generation: u64,
+    pub movement: Option<notes_core::BlockMove>,
     on_change: Option<Rc<dyn Fn(bool, bool)>>,
 }
 
@@ -53,6 +58,8 @@ impl DocUndoStack {
     }
 
     pub fn reset_full(&mut self, title: String, initial: RichDoc, style: NoteStyle) {
+        self.generation += 1;
+        self.movement = None;
         self.undo.clear();
         self.redo.clear();
         self.undo.push(UndoEntry {
@@ -60,10 +67,12 @@ impl DocUndoStack {
             doc: initial,
             style,
             cursor_offset: 0,
+            selection_bound: 0,
         });
     }
 
     pub fn push_full(&mut self, title: String, doc: RichDoc, style: NoteStyle, cursor_offset: i32) {
+        self.generation += 1;
         if self.restoring {
             return;
         }
@@ -79,11 +88,40 @@ impl DocUndoStack {
             doc,
             style,
             cursor_offset,
+            selection_bound: cursor_offset,
         });
         if self.undo.len() > 100 {
             self.undo.remove(0);
         }
         self.redo.clear();
+    }
+
+    // Refuse to overwrite metadata that an older/partial renderer did not
+    // reproduce. Table widgets and image resize handles own their live data.
+    pub fn matches_source(&self, live: &RichDoc) -> bool {
+        let Some(entry) = self.undo.last() else {
+            return false;
+        };
+        entry.doc.blocks.len() == live.blocks.len()
+            && entry.doc.blocks.iter().zip(&live.blocks).all(|(old, new)| {
+                if old == new {
+                    return true;
+                }
+                let mut copy = old.clone();
+                match old.block_type {
+                    BlockType::Table => copy.table = new.table.clone(),
+                    BlockType::Image => copy.media_width = new.media_width,
+                    _ => return false,
+                }
+                copy == *new
+            })
+    }
+
+    pub fn remember_selection(&mut self, cursor: i32, bound: i32) {
+        if let Some(entry) = self.undo.last_mut() {
+            entry.cursor_offset = cursor;
+            entry.selection_bound = bound;
+        }
     }
 
     pub fn undo(&mut self) -> Option<UndoEntry> {
@@ -244,9 +282,51 @@ pub const TAG_CHECK_ANCHOR: &str = "check-anchor";
 pub const TAG_CHECK_LINE: &str = "check-line";
 pub const TAG_LINE_HEIGHT: &str = "note-line-height";
 
+// Non-visual tags travel with edits. Only newlines inside a block receive
+// JOINED, so adjacent blocks of the same kind remain distinct.
+const JOINED: &str = "qn-block-body";
+const LITERAL: &str = "qn-literal-prefix";
+
+fn mark_structure(
+    buf: &gtk4::TextBuffer,
+    block: &Block,
+    start: &gtk4::TextIter,
+    end: &gtk4::TextIter,
+) {
+    if block.text.contains('\n') {
+        buf.apply_tag_by_name(JOINED, start, end);
+    }
+    if !matches!(block.block_type, BlockType::Bullet | BlockType::Ordered)
+        && (block.text.starts_with("• ") || detect_ordered_prefix(&block.text).is_some())
+    {
+        buf.apply_tag_by_name(LITERAL, start, end);
+    }
+}
+
+/// Inclusive logical line ranges shared by serialization and placement.
+/// GTK soft wraps never create additional logical lines.
+pub fn block_lines(buf: &gtk4::TextBuffer) -> Vec<(i32, i32)> {
+    let joined = buf.tag_table().lookup(JOINED);
+    let mut first = 0;
+    let mut ranges = Vec::new();
+    for next in 1..buf.line_count() {
+        let mut newline = buf.iter_at_line(next).unwrap();
+        newline.backward_char();
+        if !joined.as_ref().is_some_and(|tag| newline.has_tag(tag)) {
+            ranges.push((first, next - 1));
+            first = next;
+        }
+    }
+    ranges.push((first, buf.line_count() - 1));
+    ranges
+}
+
 /// Creates a shared `GtkTextTagTable` pre-populated with all named rich-text tags.
 pub fn create_tag_table() -> gtk4::TextTagTable {
     let table = gtk4::TextTagTable::new();
+    for name in [JOINED, LITERAL] {
+        table.add(&gtk4::TextTag::builder().name(name).build());
+    }
 
     let bold = gtk4::TextTag::builder()
         .name(TAG_BOLD)
@@ -593,6 +673,7 @@ pub fn load_rich_doc(
         }
 
         // Inline spans (char offsets relative to block.text)
+        mark_structure(&buf, block, &text_start_iter, &line_end_iter);
         let block_char_len = char_len(&block.text);
         for span in &block.spans {
             if span.start >= span.end || span.end > block_char_len {
@@ -756,6 +837,7 @@ pub fn insert_rich_doc_at_cursor(
             );
         }
 
+        mark_structure(&buf, block, &text_start_iter, &line_end_iter);
         let block_char_len = char_len(&block.text);
         for span in &block.spans {
             if span.start >= span.end || span.end > block_char_len {
@@ -797,14 +879,13 @@ pub fn insert_rich_doc_at_cursor(
 
 /// Serializes `buf` back into a validated `RichDoc` AST using Unicode character offsets.
 pub fn extract_rich_doc(buf: &gtk4::TextBuffer) -> RichDoc {
-    let line_count = buf.line_count();
-    let mut blocks = Vec::with_capacity(line_count as usize);
+    let ranges = block_lines(buf);
+    let mut blocks = Vec::with_capacity(ranges.len());
+    let literal = buf.tag_table().lookup(LITERAL);
 
-    for line_idx in 0..line_count {
-        let Some(line_start) = buf.iter_at_line(line_idx) else {
-            continue;
-        };
-        let mut line_end = line_start;
+    for (first, last) in ranges {
+        let line_start = buf.iter_at_line(first).unwrap();
+        let mut line_end = buf.iter_at_line(last).unwrap();
         if !line_end.ends_line() {
             line_end.forward_to_line_end();
         }
@@ -842,7 +923,7 @@ pub fn extract_rich_doc(buf: &gtk4::TextBuffer) -> RichDoc {
                     prefix_chars = 1;
                 }
             }
-        } else {
+        } else if !literal.as_ref().is_some_and(|tag| line_start.has_tag(tag)) {
             let raw_line = buf.text(&line_start, &line_end, false).to_string();
             if raw_line.starts_with("• ") {
                 block_type = BlockType::Bullet;
@@ -931,7 +1012,15 @@ fn extract_line_spans(
     let mut iter = *text_start;
     while iter.offset() < line_end.offset() {
         let rel = (iter.offset() - base_offset) as usize;
-        if rel <= text_chars {
+        // Transient search highlights must not split a saved formatting span.
+        if rel <= text_chars
+            && (rel == 0
+                || [true, false].into_iter().any(|on| {
+                    iter.toggled_tags(on).iter().any(|tag| {
+                        !matches!(tag.name().as_deref(), Some("find-match" | "find-current"))
+                    })
+                }))
+        {
             boundaries.insert(rel);
         }
         if !iter.forward_to_tag_toggle(None::<&gtk4::TextTag>) || iter.offset() >= line_end.offset() {
@@ -1164,8 +1253,11 @@ pub fn insert_image_at_cursor(text_view: &gtk4::TextView, path: &std::path::Path
     buf.end_user_action();
 }
 
-fn image_widget_name(width: i32, path: &str) -> String {
-    format!("media:{width}|{path}")
+fn image_widget_name(width: Option<i32>, path: &str) -> String {
+    format!(
+        "media:{}|{path}",
+        width.map(|w| w.to_string()).unwrap_or_default()
+    )
 }
 
 fn is_confined_media_path(path: &str) -> bool {
@@ -1188,7 +1280,7 @@ fn attach_image_widget(
     let anchor = buf.create_child_anchor(iter);
     if !is_confined_media_path(path) {
         let fallback = gtk4::Label::new(Some("[Blocked external image path]"));
-        fallback.set_widget_name(&format!("media:{path}"));
+        fallback.set_widget_name(&image_widget_name(saved_width, path));
         text_view.add_child_at_anchor(&fallback, &anchor);
         return;
     }
@@ -1209,7 +1301,7 @@ fn attach_image_widget(
         .css_classes(["note-image-frame"])
         .build();
     overlay.set_overflow(gtk4::Overflow::Hidden);
-    overlay.set_widget_name(&image_widget_name(initial_w, path));
+    overlay.set_widget_name(&image_widget_name(saved_width, path));
 
     let pic = gtk4::Picture::for_filename(path);
     pic.set_can_shrink(true);
@@ -1291,7 +1383,7 @@ fn attach_image_widget(
             *wc.borrow_mut() = clamped;
             let next_h = ((clamped as f64) * aspect).round().clamp(60.0, 1200.0) as i32;
             p.set_size_request(clamped, next_h);
-            ov.set_widget_name(&image_widget_name(clamped, &path_s));
+            ov.set_widget_name(&image_widget_name(Some(clamped), &path_s));
             lbl.set_label(&format!("{clamped} px"));
             cb();
         })
@@ -1804,7 +1896,11 @@ pub fn clear_selection_formatting(buf: &gtk4::TextBuffer) {
     let Some((start, end)) = buf.selection_bounds() else {
         return;
     };
-    buf.remove_all_tags(&start, &end);
+    buf.tag_table().foreach(|tag| {
+        if !matches!(tag.name().as_deref(), Some(JOINED | LITERAL)) {
+            buf.remove_tag(tag, &start, &end);
+        }
+    });
 }
 
 fn current_line_bounds(buf: &gtk4::TextBuffer) -> (gtk4::TextIter, gtk4::TextIter) {
@@ -1820,18 +1916,73 @@ fn current_line_bounds(buf: &gtk4::TextBuffer) -> (gtk4::TextIter, gtk4::TextIte
 
 /// Remote edits replace the buffer. Preserve both ends (including direction)
 /// in GTK character offsets, clamping when the remote text became shorter.
-pub fn sync_rich_doc(view: &gtk4::TextView, doc: &RichDoc, changed: Rc<dyn Fn()>) {
+pub fn sync_rich_doc(
+    view: &gtk4::TextView,
+    doc: &RichDoc,
+    movement: Option<notes_core::BlockMove>,
+    changed: Rc<dyn Fn()>,
+) {
     let buf = view.buffer();
+    let selection = movement.and_then(|m| crate::block_move::Selection::capture(&buf, m));
     let cursor = cursor_char_offset(&buf);
     let anchor = buf.iter_at_mark(&buf.selection_bound()).offset();
     load_rich_doc(view, doc, changed);
+    if let Some(selection) = selection {
+        selection.restore(&buf, doc);
+        return;
+    }
     let at = |offset: i32| buf.iter_at_offset(offset.min(buf.char_count()));
     buf.select_range(&at(cursor), &at(anchor));
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    pub(crate) fn mixed_doc() -> RichDoc {
+        let mut table = Block::table(2, 2);
+        let data = table.table.as_mut().unwrap();
+        data.rows[0][0].colspan = 2;
+        data.rows[0][0].bold = true;
+        data.rows[0][0].text = "edited 界".into();
+        data.rows[0][1].merged_hidden = true;
+        data.col_widths[0] = 180;
+        data.row_heights[1] = 50;
+        let mut image = Block::image("/blocked/missing|image.png");
+        image.media_width = Some(267);
+        let mut heading = Block::paragraph("Wrapped heading ".repeat(12));
+        heading.block_type = BlockType::Heading;
+        heading.level = Some(2);
+        let mut text = Block::paragraph("1. Literal 🙂 e\u{301}");
+        text.spans.push(Span {
+            start: 3,
+            end: 14,
+            marks: vec![Mark::Bold, Mark::Italic],
+            fg: None,
+            bg: Some("#FEF08A".into()),
+            link: None,
+        });
+        let kind = |block_type, value| Block {
+            block_type,
+            ..Block::paragraph(value)
+        };
+        RichDoc {
+            version: RICH_DOC_VERSION,
+            blocks: vec![
+                heading,
+                text,
+                Block::paragraph(""),
+                Block::paragraph("• literal"),
+                kind(BlockType::Code, "1. literal\n\nlast\n"),
+                kind(BlockType::Code, "next\n• literal"),
+                kind(BlockType::Bullet, "item"),
+                kind(BlockType::Ordered, "ordered"),
+                Block::checklist("done", true),
+                image,
+                table,
+            ],
+        }
+    }
 
     #[test]
     fn rich_codec_roundtrip_when_display_available() {
@@ -1846,6 +1997,25 @@ mod tests {
         let table = create_tag_table();
         let buf = gtk4::TextBuffer::new(Some(&table));
         let tv = gtk4::TextView::with_buffer(&buf);
+
+        let mixed = mixed_doc();
+        load_rich_doc(&tv, &mixed, Rc::new(|| {}));
+        assert_eq!(block_lines(&buf).len(), mixed.blocks.len());
+        assert_eq!(extract_rich_doc(&buf), mixed);
+        let search = gtk4::TextTag::builder().name("find-match").build();
+        buf.tag_table().add(&search);
+        buf.apply_tag(
+            &search,
+            &buf.iter_at_line_offset(1, 5).unwrap(),
+            &buf.iter_at_line_offset(1, 8).unwrap(),
+        );
+        assert_eq!(extract_rich_doc(&buf), mixed);
+        let mut at = buf.iter_at_line(5).unwrap();
+        buf.insert(&mut at, "edited");
+        assert_eq!(
+            extract_rich_doc(&buf).blocks[4].text,
+            "1. literal\nedited\nlast\n"
+        );
 
         let doc = RichDoc {
             version: RICH_DOC_VERSION,

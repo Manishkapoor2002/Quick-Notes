@@ -54,7 +54,10 @@ impl FindBar {
         }
 
         let buf = self.text_view.buffer();
-        let full = buf.text(&buf.start_iter(), &buf.end_iter(), false).to_string();
+        // Keep child anchors in the same offset space as the editor.
+        let full = buf
+            .slice(&buf.start_iter(), &buf.end_iter(), false)
+            .to_string();
         let found = find_char_ranges(
             &full,
             &query,

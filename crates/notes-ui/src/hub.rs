@@ -441,7 +441,8 @@ fn build_hub_widgets(
     editor_vbox.append(&tags_wrap);
     editor_vbox.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
     editor_vbox.append(&find_bar.revealer);
-    editor_vbox.append(&editor_scroll);
+    let move_overlay = crate::block_move::wrap(&editor_scroll);
+    editor_vbox.append(&move_overlay);
     stats_label.set_hexpand(true);
     footer.append(&stats_label);
     editor_vbox.append(&footer);
@@ -642,6 +643,28 @@ fn build_hub_widgets(
     );
     editor_vbox.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
     editor_vbox.append(&fmt_bar);
+    crate::block_move::install(
+        &move_overlay,
+        &text_view,
+        undo_stack.clone(),
+        on_checklist_toggled.clone(),
+        {
+            let state = state.clone();
+            let title = widgets.title_entry.downgrade();
+            Rc::new(move || {
+                let s = state.try_borrow().ok()?;
+                if s.is_loading_note {
+                    return None;
+                }
+                Some((
+                    s.selected_note_id?,
+                    title.upgrade()?.text().to_string(),
+                    s.selected_note_style.clone(),
+                ))
+            })
+        },
+        shortcuts.clone(),
+    );
     attach_editor_shortcuts(&text_view, on_checklist_toggled.clone(), shortcuts.clone());
     attach_undo_redo_shortcuts(
         &editor_vbox,
@@ -1620,6 +1643,7 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                 }
             }
             SyncEvent::NoteContentUpdated {
+                movement,
                 note_id,
                 title,
                 doc,
@@ -1633,11 +1657,22 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                     }
                     let s_cb = state.clone();
                     let w_cb = wc.clone();
+                    let undo = state.borrow().undo_stack.clone();
+                    let style = state.borrow().selected_note_style.clone();
+                    undo.borrow_mut().push_full(
+                        title.clone(),
+                        doc.clone(),
+                        style,
+                        cursor_char_offset(&wc.text_view.buffer()),
+                    );
+                    undo.borrow().notify();
                     crate::rich_codec::sync_rich_doc(
                         &wc.text_view,
                         doc,
+                        *movement,
                         Rc::new(move || schedule_debounced_save(&s_cb, &w_cb)),
                     );
+                    wc.find_bar.refresh();
                     update_editor_stats(&wc.stats_label, &doc.to_plain_text());
                     state.borrow_mut().is_loading_note = false;
                 }
@@ -1836,6 +1871,8 @@ fn load_note_into_editor(state: &Rc<RefCell<HubState>>, w: &HubWidgets, note_id:
     w.restore_btn.set_sensitive(!effectively_locked);
     w.delete_perm_btn.set_sensitive(!effectively_locked);
 
+    w.text_view
+        .set_editable(!effectively_locked && !note.is_trashed);
     if effectively_locked {
         w.title_entry.set_text("");
         w.text_view.buffer().set_text("");
@@ -1873,7 +1910,7 @@ fn load_note_into_editor(state: &Rc<RefCell<HubState>>, w: &HubWidgets, note_id:
     w.stats_label.set_visible(true);
     update_editor_stats(&w.stats_label, &doc.to_plain_text());
     w.title_entry.set_editable(!in_trash);
-    w.text_view.set_editable(!in_trash);
+
     w.editor_stack.set_visible_child_name("editor");
 
     refresh_note_tags(state, w, note.id);
@@ -1892,7 +1929,10 @@ fn update_editor_stats(lbl: &gtk4::Label, plain_text: &str) {
 fn schedule_debounced_save(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
     let (is_loading, note_id) = {
         let s = state.borrow();
-        (s.is_loading_note, s.selected_note_id)
+        (
+            s.is_loading_note || s.undo_stack.borrow().rendering,
+            s.selected_note_id,
+        )
     };
     if is_loading {
         return;
@@ -1916,7 +1956,11 @@ fn schedule_debounced_save(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         (s.bus.clone(), s.hub_source_id, s.undo_stack.clone())
     };
     undo_rc.borrow().notify();
-    bus.edit(note_id, title, doc, src);
+    let movement = undo_rc.borrow_mut().movement.take();
+    bus.edit_with_move(note_id, title, doc, src, movement);
+    if movement.is_some() || undo_rc.borrow().restoring {
+        w.find_bar.refresh();
+    }
 }
 
 fn flush_dirty_now(state: &Rc<RefCell<HubState>>) -> bool {
@@ -2887,6 +2931,70 @@ fn hub_lock_sync_and_restore() {
     w.search_entry.set_text("");
     refresh_notes_list(&state, &w);
     let buf = w.text_view.buffer();
+    // Exercise both real save callbacks and remote selection mapping.
+    w.window.present();
+    context.block_on(glib::timeout_future(Duration::from_millis(150)));
+    bus.edit(
+        id,
+        "original".into(),
+        RichDoc::from_plain_text("a界bcd\nsecond"),
+        999,
+    );
+    stickies.open_note(&app, &db, &bus, id);
+    context.block_on(glib::timeout_future(Duration::from_millis(100)));
+    fn editor_in(widget: &gtk4::Widget) -> Option<gtk4::TextView> {
+        if let Some(v) = widget.downcast_ref::<gtk4::TextView>() {
+            return Some(v.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(w) = child {
+            if let Some(v) = editor_in(&w) {
+                return Some(v);
+            }
+            child = w.next_sibling();
+        }
+        None
+    }
+    let sticky = app
+        .windows()
+        .into_iter()
+        .find(|win| win.is::<adw::Window>() && !win.is::<adw::ApplicationWindow>())
+        .unwrap();
+    let sv = editor_in(sticky.upcast_ref()).unwrap();
+    let count = Rc::new(std::cell::Cell::new(0));
+    let seen = count.clone();
+    let sub = bus.subscribe(move |event| {
+        if matches!(event, SyncEvent::NoteContentUpdated { .. }) {
+            seen.set(seen.get() + 1)
+        }
+    });
+    buf.place_cursor(&buf.iter_at_offset(2));
+    sv.buffer().place_cursor(&sv.buffer().start_iter());
+    sv.grab_focus();
+    assert!(crate::block_move::key(
+        &sv,
+        gtk4::gdk::Key::Down,
+        gtk4::gdk::ModifierType::ALT_MASK
+    ));
+    assert_eq!(count.get(), 1);
+    assert_eq!(cursor_char_offset(&buf), 9);
+    assert_eq!(extract_rich_doc(&buf).to_plain_text(), "second\na界bcd");
+    sticky.close();
+    assert_eq!(
+        db.get_note(id).unwrap().unwrap().plain_text,
+        "second\na界bcd"
+    );
+    w.window.present();
+    w.text_view.grab_focus();
+    context.block_on(glib::timeout_future(Duration::from_millis(100)));
+    assert!(crate::block_move::key(
+        &w.text_view,
+        gtk4::gdk::Key::Up,
+        gtk4::gdk::ModifierType::ALT_MASK
+    ));
+    assert_eq!(count.get(), 2);
+    assert_eq!(extract_rich_doc(&buf).to_plain_text(), "a界bcd\nsecond");
+    bus.unsubscribe(sub);
     buf.select_range(&buf.iter_at_offset(4), &buf.iter_at_offset(1));
     bus.edit(id, "remote".into(), RichDoc::from_plain_text("a界b"), 999);
     assert_eq!(cursor_char_offset(&buf), 3);
