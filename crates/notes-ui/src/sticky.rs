@@ -1,7 +1,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::Duration;
 
 use adw::prelude::*;
 use gtk4::glib;
@@ -18,7 +17,7 @@ use crate::rich_codec::{
     DocUndoStack, attach_link_click_handler, create_tag_table, cursor_char_offset,
     extract_rich_doc, load_rich_doc,
 };
-use crate::sync_bus::{SyncBus, SyncEvent};
+use crate::sync_bus::{SaveStatus, SyncBus, SyncEvent, show_save_status};
 
 /// Tracks open detached sticky windows by `note_id` to prevent duplicates.
 #[derive(Clone, Default)]
@@ -32,11 +31,12 @@ impl StickyManager {
     }
 
     /// Closes all currently open detached sticky windows.
-    pub fn close_all(&self) {
-        let open: Vec<adw::Window> = self.windows.borrow_mut().drain().map(|(_, w)| w).collect();
+    pub fn close_all(&self) -> bool {
+        let open: Vec<_> = self.windows.borrow().values().cloned().collect();
         for w in open {
             w.close();
         }
+        self.windows.borrow().is_empty()
     }
 
     /// Creates a brand-new sticky note and opens it in a detached window.
@@ -65,6 +65,9 @@ impl StickyManager {
             return;
         }
 
+        if !bus.flush(note_id) {
+            return;
+        }
         let Ok(Some(note)) = db.get_note(note_id) else {
             return;
         };
@@ -166,6 +169,13 @@ fn build_sticky_window(
     let surface = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     surface.append(&title_entry);
     surface.append(&scroll);
+    let save_status = gtk4::Button::builder().css_classes(["flat"]).build();
+    show_save_status(&save_status, &SaveStatus::Saved);
+    let retry = bus.clone();
+    save_status.connect_clicked(move |_| {
+        retry.flush(note_id);
+    });
+    surface.append(&save_status);
 
     let toolbar_view = adw::ToolbarView::new();
     toolbar_view.add_top_bar(&header);
@@ -174,23 +184,17 @@ fn build_sticky_window(
 
     let style_state = Rc::new(RefCell::new(note.style.clone()));
     let is_syncing = Rc::new(RefCell::new(false));
-    let debounce: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
 
     let undo_stack = Rc::new(RefCell::new(DocUndoStack::default()));
     let schedule_save: Rc<dyn Fn()> = {
-        let db = db.clone();
         let bus = bus.clone();
         let title_entry = title_entry.clone();
         let text_view = text_view.clone();
         let is_syncing = is_syncing.clone();
-        let debounce = debounce.clone();
         let undo_s = undo_stack.clone();
         Rc::new(move || {
             if *is_syncing.borrow() {
                 return;
-            }
-            if let Some(src) = debounce.borrow_mut().take() {
-                src.remove();
             }
             let title = title_entry.text().to_string();
             let buf = text_view.buffer();
@@ -203,21 +207,7 @@ fn build_sticky_window(
                 cursor_offset,
             );
             undo_s.borrow().notify();
-            bus.publish(SyncEvent::NoteContentUpdated {
-                note_id,
-                title: title.clone(),
-                doc: doc.clone(),
-                source_id,
-            });
-            let db_bg = db.clone();
-            let debounce_clear = debounce.clone();
-            let id = glib::timeout_add_local_once(Duration::from_millis(400), move || {
-                *debounce_clear.borrow_mut() = None;
-                std::thread::spawn(move || {
-                    let _ = db_bg.update_note_content(note_id, title, doc);
-                });
-            });
-            *debounce.borrow_mut() = Some(id);
+            bus.edit(note_id, title, doc, source_id);
         })
     };
 
@@ -322,6 +312,12 @@ fn build_sticky_window(
         let win_c = win.clone();
         let cb = schedule_save.clone();
         bus.subscribe(move |ev| match ev {
+            SyncEvent::SaveStatus {
+                note_id: id,
+                status,
+            } if *id == note_id => {
+                show_save_status(&save_status, status);
+            }
             SyncEvent::NoteContentUpdated {
                 note_id: id,
                 title,
@@ -332,7 +328,7 @@ fn build_sticky_window(
                 if title_entry.text().as_str() != title.as_str() {
                     title_entry.set_text(title);
                 }
-                load_rich_doc(&text_view, doc, cb.clone());
+                crate::rich_codec::sync_rich_doc(&text_view, doc, cb.clone());
                 *is_syncing.borrow_mut() = false;
             }
             SyncEvent::NoteStyleUpdated {
@@ -367,15 +363,9 @@ fn build_sticky_window(
         let db = db.clone();
         let bus = bus.clone();
         let mgr = manager.clone();
-        let debounce = debounce.clone();
-        let title_entry = title_entry.clone();
-        let text_view = text_view.clone();
         win.connect_close_request(move |w| {
-            if let Some(src) = debounce.borrow_mut().take() {
-                src.remove();
-                let title = title_entry.text().to_string();
-                let doc = extract_rich_doc(&text_view.buffer());
-                let _ = db.update_note_content(note_id, title, doc);
+            if !bus.flush(note_id) {
+                return glib::Propagation::Stop;
             }
             let width = w.width().max(240);
             let height = w.height().max(220);

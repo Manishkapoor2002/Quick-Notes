@@ -199,7 +199,7 @@ pub fn export_note_to_pdf(title: &str, doc: &RichDoc, dest_path: &Path) -> Resul
     }
 
     surface.finish();
-    Ok(())
+    surface.status().map_err(|e| e.to_string())
 }
 
 fn parse_hex_rgb(hex: &str) -> Option<(f64, f64, f64)> {

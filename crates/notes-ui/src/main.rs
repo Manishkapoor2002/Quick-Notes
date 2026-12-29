@@ -190,7 +190,7 @@ fn main() -> anyhow::Result<()> {
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
         .build();
 
-    let bus = SyncBus::new();
+    let bus = SyncBus::new(db_handle.clone());
     let sticky_mgr = StickyManager::new();
     let hotkey_status = Rc::new(RefCell::new(HotkeyStatus::PendingConsent));
     let is_quitting = Rc::new(RefCell::new(false));
@@ -325,6 +325,9 @@ fn main() -> anyhow::Result<()> {
                         }
                     }
                     TrayAction::Quit => {
+                        if !bus_t.flush_all() {
+                            return;
+                        }
                         *quit_t.borrow_mut() = true;
                         if let Some(win) = mw_t.borrow().as_ref() {
                             win.close();

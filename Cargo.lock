@@ -1282,6 +1282,7 @@ dependencies = [
  "notes-db",
  "notes-desktop",
  "serde_json",
+ "tempfile",
  "tracing",
 ]
 

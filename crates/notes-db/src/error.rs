@@ -36,6 +36,9 @@ pub enum DbError {
     )]
     SchemaTooNew { found: u32, supported: u32 },
 
+    #[error("Restore rollback failed. Preserve the live files and recovery directory {0:?}. {1}")]
+    RollbackFailed(std::path::PathBuf, String),
+
     #[error("DB actor thread has stopped")]
     ActorStopped,
 }

@@ -1818,6 +1818,17 @@ fn current_line_bounds(buf: &gtk4::TextBuffer) -> (gtk4::TextIter, gtk4::TextIte
     (start, end)
 }
 
+/// Remote edits replace the buffer. Preserve both ends (including direction)
+/// in GTK character offsets, clamping when the remote text became shorter.
+pub fn sync_rich_doc(view: &gtk4::TextView, doc: &RichDoc, changed: Rc<dyn Fn()>) {
+    let buf = view.buffer();
+    let cursor = cursor_char_offset(&buf);
+    let anchor = buf.iter_at_mark(&buf.selection_bound()).offset();
+    load_rich_doc(view, doc, changed);
+    let at = |offset: i32| buf.iter_at_offset(offset.min(buf.char_count()));
+    buf.select_range(&at(cursor), &at(anchor));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

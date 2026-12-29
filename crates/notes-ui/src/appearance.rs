@@ -321,7 +321,7 @@ pub fn show_preferences_dialog(
     app_id: &str,
     hotkey_status: &Rc<RefCell<HotkeyStatus>>,
     shortcuts: Rc<RefCell<ShortcutConfig>>,
-    on_restored: Rc<dyn Fn()>,
+    on_restored: crate::history_ui::RestoreHooks,
 ) {
     let dialog = adw::PreferencesDialog::builder()
         .title("Preferences")
