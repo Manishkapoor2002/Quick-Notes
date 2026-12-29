@@ -37,6 +37,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.2.1" date="2026-12-29">
+      <description>
+        <p>Major performance release (SCHEMA_V6 indexes, SQLite tuning PRAGMAs, compact RichDoc JSON, shared CSS providers, event-driven SyncBus, O(1) undo queue, stamped startup icons), in-note block reordering (#4), Trash/restore/autosave data safety fixes (#9), verified in-place installer upgrades, and headless GTK Broadway CI tests.</p>
+      </description>
+    </release>
     <release version="1.2.0" date="2026-12-28">
       <description>
         <p>Full formatting toolbar and lossless round-trip parity inside the Markdown Section Tool, 7 custom pure-fill symbolic SVG toolbar icons, unused dependency cleanup, and clippy fixes.</p>

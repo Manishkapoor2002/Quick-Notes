@@ -1,5 +1,5 @@
 Name:           quicknotes
-Version:        1.2.0
+Version:        1.2.1
 Release:        1%{?dist}
 Summary:        Fast, offline-first, zero-AI sticky and rich-text notes for Linux
 
@@ -51,6 +51,12 @@ install -Dm644 data/io.github.quicknotes.QuickNotes.metainfo.xml %{buildroot}%{_
 %{_datadir}/metainfo/io.github.quicknotes.QuickNotes.metainfo.xml
 
 %changelog
+* Tue Dec 29 2026 Quick Notes Maintainers <quicknotes@users.noreply.github.com> - 1.2.1-1
+- Major performance optimizations: SCHEMA_V6 indexes, SQLite PRAGMAs, prepare_cached, compact RichDoc JSON (-35.5%), shared CSS providers, linear FindBar tagging, event-driven SyncBus, VecDeque undo stack, and startup icon stamping
+- In-note block reordering via drag handles and Alt+Up/Alt+Down in Hub and stickies (#4)
+- Serialized autosave queue, retryable failed drafts, schema V5 folder trash origin, and atomic revision updates (#9)
+- Verified in-place installer upgrades and headless GTK Broadway CI suite
+
 * Mon Dec 28 2026 Quick Notes Maintainers <quicknotes@users.noreply.github.com> - 1.2.0-1
 - Full formatting toolbar, Find & Replace, wrap toggle, status bar, and scroll sync in MD Section Tool (#7)
 - Lossless Markdown round-trip for underline, colors, image width, and table metadata (#7)

@@ -2,7 +2,7 @@
 
 A fast, offline-first, strictly **zero-AI** desktop notes and floating sticky-note application for Linux, built with Rust, GTK 4, Libadwaita, and embedded SQLite.
 
-[![Release v1.2.0](https://img.shields.io/badge/release-v1.2.0-e95420?style=flat-square&logo=github)](https://github.com/Manishkapoor2002/Quick-Notes/releases/tag/v1.2.0)
+[![Release v1.2.1](https://img.shields.io/badge/release-v1.2.1-e95420?style=flat-square&logo=github)](https://github.com/Manishkapoor2002/Quick-Notes/releases/tag/v1.2.1)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square)](LICENSE)
 [![Platform: Linux](https://img.shields.io/badge/platform-Linux-222222?style=flat-square&logo=linux)](https://github.com/Manishkapoor2002/Quick-Notes)
 [![Zero AI / Zero Network](https://img.shields.io/badge/privacy-offline--only%20%7C%20zero--AI-1f883d?style=flat-square)](#overview)
@@ -32,7 +32,8 @@ A fast, offline-first, strictly **zero-AI** desktop notes and floating sticky-no
 - **Independent Section-Level Markdown Tool (`Ctrl+Shift+M`):** Click **MD** on the formatting toolbar to open a split syntax-highlighted Markdown editor with live rendered preview. Insert or replace just the selected snippet without converting unrelated parts of the note.
 - **Images, Resizing & Lightbox Viewer:** Insert images from disk, paste from clipboard (`Ctrl+V`), or capture screenshots. Embedded images stay borderless at rest; hovering reveals floating zoom/full-screen controls and a right-edge resize handle (aspect-ratio preserved, `120–1400 px`, width saved in the note). Double-clicking or clicking Full Screen opens a dark-scrim lightbox viewer with zoom (`10%–500%`), `Fit`/`100%` toggle, `Ctrl + Scroll` zoom, and `Esc` close.
 - **Compact Editable Tables:** Insert grid tables with a single top-right **Edit** popover (grouped 4 per row) for row/column add/delete, cell merge/split, styling, alignment, resizing, and TSV copy/paste. Press **`Tab`** / **`Shift+Tab`** to jump directly between cells.
-- **Editor-Wide Undo/Redo & Auto-Save:** Deferred `DocUndoStack` (`Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z`) covering text, formatting, colors, lists, checklists, tables, and media. Edits auto-save continuously (`Ctrl+S` flushes pending changes immediately with a confirmation toast).
+- **In-Note Block Reordering (#4):** Reorder blocks cleanly via drag handles or **`Alt+Up`** / **`Alt+Down`** in both Main Hub and floating stickies, preserving cursor/selection offsets, Undo/Redo, and real-time `SyncBus` sync.
+- **Editor-Wide Undo/Redo & Auto-Save:** Deferred `DocUndoStack` (`Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z`, O(1) `VecDeque` eviction) covering text, formatting, colors, lists, checklists, tables, and media. Edits serialize per note with retryable failed drafts and event-driven completion (`Ctrl+S` flushes immediately with a confirmation toast).
 
 ### Search, Privacy, Backups & Export
 - **Search & Find/Replace:** Instant full-text SQLite FTS5 BM25 search across unlocked notes (`Ctrl+Shift+F`), plus in-note Find & Replace (`Ctrl+F` / `Ctrl+H`).
@@ -40,6 +41,31 @@ A fast, offline-first, strictly **zero-AI** desktop notes and floating sticky-no
 - **Verified Backups & Safe Restore:** Dirty-aware interval SQLite online backups, daily compacted snapshots, retention pruning, preview/delete controls, and atomic WAL-safe restore with automatic rollback on failure.
 - **Schema & Startup Safety:** Refuses to open databases from newer schema versions (`DbError::SchemaTooNew`) without silently downgrading, and displays a native Libadwaita error dialog on startup failures.
 - **Import & Export:** Import UTF-8 Markdown/TXT (`10 MiB` cap) and export notes to **PDF**, **Markdown** (preserving `![alt](path)` image blocks), **Plain Text**, or **ZIP** archives.
+
+---
+
+## Performance Benchmarks (`v1.2.0` → `v1.2.1`)
+
+Measured in `--release` on a 2,000-note SQLite database (mixed rich text, checklists, tables, folders, and tags) using `cargo test --release -p notes-db --test perf_bench -- --ignored --nocapture`:
+
+| Benchmark | Before (`v1.2.0`) | After (`v1.2.1`) | Change |
+|---|---:|---:|---:|
+| `summaries/Checklists` | 49.212 ms | **1.200 ms** *(0.958 ms best)* | **~41×–51× faster** |
+| `summaries/Folder` | 1.405 ms | **0.298 ms** *(0.229 ms best)* | **~4.7×–6.1× faster** |
+| `summaries/Pinned` | 0.272 ms | **0.074 ms** | **~3.7× faster** |
+| `summaries/Trash` | 0.253 ms | **0.079 ms** | **~3.2× faster** |
+| `list_notes/Checklists` | 14.110 ms | **3.330 ms** | **~4.2× faster** |
+| `summaries/All` | 7.280 ms | **3.420 ms** | **~2.1× faster** |
+| `update_content (fmt)` | 0.187 ms | **0.085 ms** | **~2.2× faster** |
+| `list_tags` | 1.455 ms | **0.828 ms** | **~1.8× faster** |
+| `search_notes` | 11.020 ms | **10.186 ms** *(7.472 ms best)* | faster |
+| `RichDoc JSON size` | 4,349 B | **2,804 B** | **35.5% smaller** |
+| `RichDoc::to_plain_text` | 0.430 µs | **0.160 µs** | **~2.7× faster** |
+| `RichDoc::from_json` | 11.840 µs | **6.900 µs** | **~1.7× faster** |
+| `RichDoc::to_json` | 5.140 µs | **3.640 µs** | **~1.4× faster** |
+| Total bench suite runtime | 1.73 s | **0.63 s** | **~2.7× faster** |
+
+Additional non-DB wins in `v1.2.1`: unbounded per-note global `GtkCssProvider` leaks replaced with static preset CSS + single shared deduplicated provider, 20 ms (50 Hz) `SyncBus` polling replaced with event-driven wakeup (0 Hz idle polling), linear `FindBar` tag application, and version-stamped bundled SVG icons (0 icon `fs::write` calls after first launch).
 
 ---
 
@@ -80,15 +106,15 @@ quicknotes --distro-info
 
 ## Installation Guide
 
-### Option A: Download and Install (`v1.2.0`)
+### Option A: Download and Install (`v1.2.1`)
 
-Download the matching package from the [Quick Notes v1.2.0 Releases page](https://github.com/Manishkapoor2002/Quick-Notes/releases/tag/v1.2.0) and verify checksums with `sha256sum -c SHA256SUMS`:
+Download the matching package from the [Quick Notes v1.2.1 Releases page](https://github.com/Manishkapoor2002/Quick-Notes/releases/tag/v1.2.1) and verify checksums with `sha256sum -c SHA256SUMS`:
 
 | Format | Package | Install Command |
 |---|---|---|
-| **Ubuntu / Debian / Mint** | `notes-ui_1.2.0-1_amd64.deb` | `sudo apt install ./notes-ui_1.2.0-1_amd64.deb` |
-| **Fedora** | `notes-ui-1.2.0-1.x86_64.rpm` | `sudo dnf install ./notes-ui-1.2.0-1.x86_64.rpm` |
-| **openSUSE** | `notes-ui-1.2.0-1.x86_64.rpm` | `sudo zypper install --allow-unsigned-rpm ./notes-ui-1.2.0-1.x86_64.rpm` |
+| **Ubuntu / Debian / Mint** | `notes-ui_1.2.1-1_amd64.deb` | `sudo apt install ./notes-ui_1.2.1-1_amd64.deb` |
+| **Fedora** | `notes-ui-1.2.1-1.x86_64.rpm` | `sudo dnf install ./notes-ui-1.2.1-1.x86_64.rpm` |
+| **openSUSE** | `notes-ui-1.2.1-1.x86_64.rpm` | `sudo zypper install --allow-unsigned-rpm ./notes-ui-1.2.1-1.x86_64.rpm` |
 | **Arch Linux** | `PKGBUILD` + `.SRCINFO` | `makepkg -si` |
 | **Flatpak** | `io.github.quicknotes.QuickNotes.yml` | `flatpak-builder --user --install --force-clean build-dir io.github.quicknotes.QuickNotes.yml` |
 
@@ -154,6 +180,7 @@ GSK_RENDERER=cairo quicknotes # Run in low-memory Cairo renderer mode
 | `Ctrl+F` / `Ctrl+H` | Find / Find & Replace within the current note |
 | `Ctrl+Shift+F` | Global full-text search across unlocked notes |
 | `Ctrl+Shift+M` | Open independent **MD** section editor with live preview |
+| `Alt+Up` / `Alt+Down` | Reorder current block up / down |
 | `Ctrl+K` | Insert or edit hyperlink |
 | `Tab` / `Shift+Tab` | Indent/outdent text, or jump between table cells |
 | `F9` | Collapse / expand left navigation sidebar |
@@ -167,11 +194,11 @@ All shortcuts can be customized in **Preferences → Shortcuts**.
 
 ```text
 Quick-Notes/
-├── Cargo.toml                  # Workspace manifest (v1.2.0, edition 2024)
+├── Cargo.toml                  # Workspace manifest (v1.2.1, edition 2024)
 ├── deny.toml                   # Zero-AI / zero-network dependency bans
 ├── crates/
 │   ├── notes-core/             # Pure-Rust domain models, RichDoc AST, Markdown/ZIP export/import, FTS5 sanitizer
-│   ├── notes-db/               # Bundled SQLite (WAL/FTS5), migrations V1–V4, DbActor, backup/restore engine
+│   ├── notes-db/               # Bundled SQLite (WAL/FTS5), migrations V1–V6, DbActor, backup/restore engine
 │   ├── notes-desktop/          # Distro detection, ksni tray, Polkit auth, ashpd portals, XDG paths
 │   └── notes-ui/               # GTK 4 + Libadwaita app: Main Hub, stickies, editor, tables, PDF export, settings
 ├── data/                       # .desktop entry, SVG icon, AppStream metainfo, Flatpak manifest

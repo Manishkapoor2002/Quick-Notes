@@ -2,6 +2,49 @@
 
 All notable changes to **Quick Notes** (`io.github.quicknotes.QuickNotes`) are documented in this file.
 
+## [1.2.1] - 2026-12-29
+
+### Added
+- **In-Note Block Reordering (#4):** Added drag-handle and `Alt+Up` / `Alt+Down` block reordering across Main Hub and floating stickies (`block_move.rs`, `RichDoc::move_block`, `BlockMove` cursor/selection mapping, Undo/Redo, and real-time `SyncBus` synchronization) with unit, DB, and GTK regression coverage.
+- **Release Benchmark Suite:** Added ignored `--release` benchmark `crates/notes-db/tests/perf_bench.rs` covering summary filters, FTS5 search, tag listing, sticky reopen, content/formatting updates, `RichDoc` serde sizes/throughput, and cold reopen across 2,000 mixed rich-text/checklist/table notes.
+- **Headless GTK & Installer Regression CI:** Isolated GLib autosave tests (`crates/notes-ui/tests/autosave.rs`), added headless `gtk4-broadwayd` CI checks (`scripts/test-gtk.sh`), and added disposable fixture tests for the installer (`scripts/test-installer.sh`).
+
+### Changed
+- **Performance & Lightness Overhaul:**
+  - **Database (`SCHEMA_V6`):** Added denormalized `has_checklist` and 240-char first-line `preview` columns with backfill and 7 targeted indexes (`idx_notes_active_sort`, `idx_notes_folder_sort`, `idx_notes_pinned`, `idx_notes_checklist`, `idx_notes_sticky_open`, `idx_notes_trashed_by_folder`, `idx_note_tags_tag`).
+  - **SQLite Tuning:** Enabled `cache_size = -16384` (16 MB), `mmap_size = 67108864` (64 MB), `temp_store = MEMORY`, and `wal_autocheckpoint = 1000` while preserving `synchronous = FULL`, plus `PRAGMA optimize;` on clean shutdown.
+  - **Query & Write Hygiene:** Switched hot queries to `prepare_cached`, replaced `json_each` checklist scans with indexed `has_checklist = 1`, switched tag filtering to `INNER JOIN note_tags`, added single-row `is_folder_locked`, gated `note_revisions` blob comparison on `octet_length(body_json)`, skipped FTS5 triggers on formatting-only edits, and eliminated redundant `SELECT` after `create_note`.
+  - **Compact `RichDoc` JSON:** Omitted default `TableCell` fields and `Block::indent == 0` (**35.5% smaller JSON**), pre-allocated `to_plain_text()`, and skipped `char_len()` in `validate()` when `spans` is empty.
+  - **CSS & Find Bar:** Replaced unbounded per-note display-level `GtkCssProvider` leaks with static preset classes (light + dark `@media`) and single shared deduplicated providers for custom styles; updated `FindBar::refresh` to advance one `TextIter` linearly across sorted matches.
+  - **Event-Driven `SyncBus` & Editor Pipeline:** Replaced the 20 ms (50 Hz) save-completion polling timer with event-driven `gio::spawn_blocking` + `Condvar` (keeping synchronous `flush()` semantics), switched `DocUndoStack` from `Vec` (`remove(0)` O(N)) to `VecDeque` (`pop_front()` O(1)), replaced `BTreeSet` in `extract_line_spans` with sorted `Vec`, peeked only 16 chars for list-prefix detection, and counted editor stats directly over blocks without allocating `plain_text`.
+  - **Startup I/O:** Version-stamped bundled symbolic SVG icons (skipping 7 `fs::write` calls on subsequent launches), deferred tray and `GlobalShortcuts` portal registration to `glib::idle_add_local_once`, and replaced `Box::leak(app.hold())` with a stored guard.
+- **Verified In-Place Installer Upgrades:** Staged each package separately, verified APT transactions with removals disabled, kept `--no-install` runs free of privileged operations, and isolated cleanup.
+- **CI Maintenance:** Bumped `actions/checkout`, `upload-artifact`, and `download-artifact` to Node 24 SHA-pinned releases.
+
+### Fixed
+- **Trash, Restore & Autosave Data Safety (#9):** Serialized pending edits per note, drained saves before restore, preserved failed drafts for retry, tracked folder trash origin in `SCHEMA_V5` (`notes.trashed_by_folder`), committed revisions atomically with note updates, and improved incremental GTK note-list updates.
+
+### Benchmarks (2,000 notes, `--release`, `perf_bench.rs`)
+
+| Benchmark | Before (`v1.2.0`) | After (`v1.2.1`) | Change |
+| --- | ---: | ---: | ---: |
+| `summaries/Checklists` | 49.212 ms | **1.200 ms** *(0.958 ms best)* | **~41×–51× faster** |
+| `summaries/Folder` | 1.405 ms | **0.298 ms** *(0.229 ms best)* | **~4.7×–6.1× faster** |
+| `summaries/Pinned` | 0.272 ms | **0.074 ms** | **~3.7× faster** |
+| `summaries/Trash` | 0.253 ms | **0.079 ms** | **~3.2× faster** |
+| `list_notes/Checklists` | 14.110 ms | **3.330 ms** | **~4.2× faster** |
+| `summaries/All` | 7.280 ms | **3.420 ms** | **~2.1× faster** |
+| `update_content (fmt)` | 0.187 ms | **0.085 ms** | **~2.2× faster** |
+| `list_tags` | 1.455 ms | **0.828 ms** | **~1.8× faster** |
+| `search_notes` | 11.020 ms | **10.186 ms** *(7.472 ms best)* | faster |
+| `RichDoc JSON size` | 4,349 B | **2,804 B** | **35.5% smaller** |
+| `RichDoc::to_plain_text` | 0.430 µs | **0.160 µs** | **~2.7× faster** |
+| `RichDoc::from_json` | 11.840 µs | **6.900 µs** | **~1.7× faster** |
+| `RichDoc::to_json` | 5.140 µs | **3.640 µs** | **~1.4× faster** |
+| Total bench suite runtime | 1.73 s | **0.63 s** | **~2.7× faster** |
+
+---
+
 ## [1.2.0] - 2026-12-28
 
 ### Added
