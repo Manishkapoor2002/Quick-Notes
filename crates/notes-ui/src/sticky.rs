@@ -75,10 +75,7 @@ impl StickyManager {
             return;
         }
         if let Some(fid) = note.folder_id {
-            let folder_locked = match db.list_folders() {
-                Ok(folders) => folders.into_iter().find(|f| f.id == fid).is_some_and(|f| f.is_locked),
-                Err(_) => true,
-            };
+            let folder_locked = db.is_folder_locked(fid).unwrap_or(true);
             if folder_locked {
                 return;
             }

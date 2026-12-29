@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use gtk4::gdk;
@@ -23,7 +23,7 @@ pub struct UndoEntry {
 /// tables, checklists, and links.
 #[derive(Clone, Default)]
 pub struct DocUndoStack {
-    undo: Vec<UndoEntry>,
+    undo: VecDeque<UndoEntry>,
     redo: Vec<UndoEntry>,
     pub restoring: bool,
     // Buffer rebuilds emit many changed signals before their anchors are ready.
@@ -62,7 +62,7 @@ impl DocUndoStack {
         self.movement = None;
         self.undo.clear();
         self.redo.clear();
-        self.undo.push(UndoEntry {
+        self.undo.push_back(UndoEntry {
             title,
             doc: initial,
             style,
@@ -78,12 +78,12 @@ impl DocUndoStack {
         }
         if self
             .undo
-            .last()
+            .back()
             .is_some_and(|e| e.title == title && e.doc == doc && e.style == style)
         {
             return;
         }
-        self.undo.push(UndoEntry {
+        self.undo.push_back(UndoEntry {
             title,
             doc,
             style,
@@ -91,7 +91,7 @@ impl DocUndoStack {
             selection_bound: cursor_offset,
         });
         if self.undo.len() > 100 {
-            self.undo.remove(0);
+            self.undo.pop_front();
         }
         self.redo.clear();
     }
@@ -99,7 +99,7 @@ impl DocUndoStack {
     // Refuse to overwrite metadata that an older/partial renderer did not
     // reproduce. Table widgets and image resize handles own their live data.
     pub fn matches_source(&self, live: &RichDoc) -> bool {
-        let Some(entry) = self.undo.last() else {
+        let Some(entry) = self.undo.back() else {
             return false;
         };
         entry.doc.blocks.len() == live.blocks.len()
@@ -118,7 +118,7 @@ impl DocUndoStack {
     }
 
     pub fn remember_selection(&mut self, cursor: i32, bound: i32) {
-        if let Some(entry) = self.undo.last_mut() {
+        if let Some(entry) = self.undo.back_mut() {
             entry.cursor_offset = cursor;
             entry.selection_bound = bound;
         }
@@ -128,14 +128,14 @@ impl DocUndoStack {
         if self.undo.len() <= 1 {
             return None;
         }
-        let current = self.undo.pop()?;
+        let current = self.undo.pop_back()?;
         self.redo.push(current);
-        self.undo.last().cloned()
+        self.undo.back().cloned()
     }
 
     pub fn redo(&mut self) -> Option<UndoEntry> {
         let next = self.redo.pop()?;
-        self.undo.push(next.clone());
+        self.undo.push_back(next.clone());
         Some(next)
     }
 }
@@ -924,15 +924,23 @@ pub fn extract_rich_doc(buf: &gtk4::TextBuffer) -> RichDoc {
                 }
             }
         } else if !literal.as_ref().is_some_and(|tag| line_start.has_tag(tag)) {
-            let raw_line = buf.text(&line_start, &line_end, false).to_string();
-            if raw_line.starts_with("• ") {
+            // Peek at most 16 chars to detect list prefixes without copying the whole line.
+            let mut peek_end = line_start;
+            peek_end.forward_chars(16);
+            if peek_end.offset() > line_end.offset() {
+                peek_end = line_end;
+            }
+            let prefix = buf.text(&line_start, &peek_end, false);
+            if prefix.starts_with("• ") {
                 block_type = BlockType::Bullet;
                 prefix_chars = 2;
-            } else if let Some(dot_pos) = raw_line.find(". ")
-                && dot_pos > 0 && raw_line[..dot_pos].chars().all(|c| c.is_ascii_digit()) {
-                    block_type = BlockType::Ordered;
-                    prefix_chars = (dot_pos + 2) as i32;
-                }
+            } else if let Some(dot_pos) = prefix.find(". ")
+                && dot_pos > 0
+                && prefix[..dot_pos].bytes().all(|b| b.is_ascii_digit())
+            {
+                block_type = BlockType::Ordered;
+                prefix_chars = (dot_pos + 2) as i32;
+            }
         }
 
         let mut text_start = line_start;
@@ -1005,9 +1013,9 @@ fn extract_line_spans(
     }
 
     let base_offset = text_start.offset();
-    let mut boundaries = BTreeSet::new();
-    boundaries.insert(0usize);
-    boundaries.insert(text_chars);
+    let mut pts = Vec::with_capacity(8);
+    pts.push(0usize);
+    pts.push(text_chars);
 
     let mut iter = *text_start;
     while iter.offset() < line_end.offset() {
@@ -1021,14 +1029,15 @@ fn extract_line_spans(
                     })
                 }))
         {
-            boundaries.insert(rel);
+            pts.push(rel);
         }
         if !iter.forward_to_tag_toggle(None::<&gtk4::TextTag>) || iter.offset() >= line_end.offset() {
             break;
         }
     }
 
-    let pts: Vec<usize> = boundaries.into_iter().collect();
+    pts.sort_unstable();
+    pts.dedup();
     let mut spans = Vec::new();
 
     for win in pts.windows(2) {

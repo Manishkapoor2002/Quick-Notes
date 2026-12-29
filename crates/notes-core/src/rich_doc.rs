@@ -45,22 +45,38 @@ pub struct TableCell {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fg: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub bold: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub italic: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_left_align")]
     pub align: CellAlign,
-    #[serde(default = "default_span_one")]
+    #[serde(default = "default_span_one", skip_serializing_if = "is_span_one")]
     pub rowspan: u16,
-    #[serde(default = "default_span_one")]
+    #[serde(default = "default_span_one", skip_serializing_if = "is_span_one")]
     pub colspan: u16,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub merged_hidden: bool,
 }
 
 fn default_span_one() -> u16 {
     1
+}
+
+fn is_span_one(v: &u16) -> bool {
+    *v == 1
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+
+fn is_left_align(v: &CellAlign) -> bool {
+    *v == CellAlign::Left
 }
 
 /// Embedded spreadsheet-like table stored inside a `BlockType::Table` block.
@@ -112,7 +128,7 @@ pub struct Block {
     pub level: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked: Option<bool>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub indent: u8,
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -259,14 +275,16 @@ impl RichDoc {
                     }
                 }
             }
-            let total_chars = char_len(&block.text);
-            for span in &block.spans {
-                if span.start > span.end || span.end > total_chars {
-                    return Err(CoreError::InvalidCharRange {
-                        start: span.start,
-                        end: span.end,
-                        char_len: total_chars,
-                    });
+            if !block.spans.is_empty() {
+                let total_chars = char_len(&block.text);
+                for span in &block.spans {
+                    if span.start > span.end || span.end > total_chars {
+                        return Err(CoreError::InvalidCharRange {
+                            start: span.start,
+                            end: span.end,
+                            char_len: total_chars,
+                        });
+                    }
                 }
             }
         }
@@ -288,7 +306,13 @@ impl RichDoc {
 
     /// Extracts plain text across all blocks for FTS5 full-text indexing.
     pub fn to_plain_text(&self) -> String {
-        let mut out = String::new();
+        let cap: usize = self
+            .blocks
+            .iter()
+            .map(|b| b.text.len())
+            .sum::<usize>()
+            .saturating_add(self.blocks.len().saturating_sub(1));
+        let mut out = String::with_capacity(cap);
         for (idx, block) in self.blocks.iter().enumerate() {
             if idx > 0 {
                 out.push('\n');

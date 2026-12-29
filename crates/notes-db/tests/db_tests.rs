@@ -490,25 +490,30 @@ fn v4_migration_preserves_unknown_trash_origin() {
     let mut v4 = rusqlite::Connection::open(&path).unwrap();
     migrations().to_version(&mut v4, 4).unwrap();
     let folder = repo::create_folder(&v4, "Legacy", None).unwrap();
-    let note = repo::create_note(
-        &v4,
-        &NewNote {
-            title: "Legacy note".into(),
-            folder_id: Some(folder.id),
-            ..Default::default()
-        },
+    let legacy_doc = RichDoc {
+        version: 1,
+        blocks: vec![Block::checklist("Legacy todo", false)],
+    };
+    let legacy_json = legacy_doc.to_json().unwrap();
+    let legacy_plain = legacy_doc.to_plain_text();
+    v4.execute(
+        "INSERT INTO notes (uuid, folder_id, title, body_json, plain_text, created_at, updated_at)
+         VALUES ('legacy-uuid-1', ?1, 'Legacy note', ?2, ?3, 1, 1)",
+        rusqlite::params![folder.id, legacy_json, legacy_plain],
     )
     .unwrap();
+    let note_id = v4.last_insert_rowid();
     v4.execute_batch("UPDATE folders SET is_trashed=1; UPDATE notes SET is_trashed=1;")
         .unwrap();
     drop(v4);
     let db = notes_db::open_configured_connection(&path).unwrap();
     repo::set_folder_trashed(&db, folder.id, false).unwrap();
-    let migrated = repo::get_note(&db, note.id).unwrap().unwrap();
+    let migrated = repo::get_note(&db, note_id).unwrap().unwrap();
     assert!(migrated.is_trashed);
-    assert_eq!(migrated.title, note.title);
-    repo::set_note_trashed(&db, note.id, false).unwrap();
+    assert_eq!(migrated.title, "Legacy note");
+    repo::set_note_trashed(&db, note_id, false).unwrap();
     assert_eq!(repo::list_notes(&db, NoteFilter::All).unwrap().len(), 1);
+    assert_eq!(repo::list_notes(&db, NoteFilter::Checklists).unwrap().len(), 1);
 }
 
 #[test]

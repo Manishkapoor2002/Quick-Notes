@@ -5,7 +5,7 @@ use std::rc::Rc;
 use gtk4::{glib, prelude::*};
 use notes_core::{BlockMove, NoteStyle, RichDoc};
 use notes_db::{DbError, DbHandle};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 /// Events broadcast across the Main Hub and all open Sticky Windows on the GTK main thread.
@@ -102,11 +102,43 @@ pub enum SaveStatus {
     Failed(String),
 }
 
+struct InFlightSave {
+    state: Mutex<Option<Result<(), DbError>>>,
+    done: Condvar,
+}
+
+impl InFlightSave {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(None),
+            done: Condvar::new(),
+        })
+    }
+
+    fn complete(&self, res: Result<(), DbError>) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(res);
+        self.done.notify_all();
+    }
+
+    fn wait(&self) -> Result<(), DbError> {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        while guard.is_none() {
+            guard = self.done.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+        match guard.as_ref().unwrap() {
+            Ok(()) => Ok(()),
+            Err(e) => Err(DbError::Io(std::io::Error::other(e.to_string()))),
+        }
+    }
+}
+
 struct PendingEdit {
+    seq: u64,
     title: String,
     doc: RichDoc,
     timer: Option<glib::SourceId>,
-    reply: Option<Receiver<Result<(), DbError>>>,
+    in_flight: Option<Arc<InFlightSave>>,
     error: Option<String>,
 }
 
@@ -134,20 +166,25 @@ impl SyncBus {
         source_id: u64,
         movement: Option<BlockMove>,
     ) {
+        let mut inner = self.inner.borrow_mut();
+        inner.next_id += 1;
+        let seq = inner.next_id;
         let bus = self.clone();
         let timer = glib::timeout_add_local_once(Duration::from_millis(400), move || {
-            bus.begin_save(note_id);
+            bus.begin_save(note_id, seq);
         });
-        self.inner.borrow_mut().pending.insert(
+        inner.pending.insert(
             note_id,
             PendingEdit {
+                seq,
                 title: title.clone(),
                 doc: doc.clone(),
                 timer: Some(timer),
-                reply: None,
+                in_flight: None,
                 error: None,
             },
         );
+        drop(inner);
         self.publish(SyncEvent::SaveStatus {
             note_id,
             status: SaveStatus::Saving,
@@ -161,30 +198,44 @@ impl SyncBus {
         });
     }
 
-    fn begin_save(&self, id: i64) {
+    fn begin_save(&self, id: i64, seq: u64) {
         let mut inner = self.inner.borrow_mut();
-        let edit = inner.pending.get_mut(&id).unwrap();
-        edit.reply = Some(
-            self.db
-                .enqueue_content(id, edit.title.clone(), edit.doc.clone()),
-        );
+        let Some(edit) = inner.pending.get_mut(&id) else {
+            return;
+        };
+        if edit.seq != seq {
+            return;
+        }
+        edit.timer = None;
+        let slot = InFlightSave::new();
+        edit.in_flight = Some(slot.clone());
+        let rx = self
+            .db
+            .enqueue_content(id, edit.title.clone(), edit.doc.clone());
         let bus = self.clone();
-        edit.timer = Some(glib::timeout_add_local(
-            Duration::from_millis(20),
-            move || {
-                let mut inner = bus.inner.borrow_mut();
-                let edit = inner.pending.get_mut(&id).unwrap();
-                let result = match edit.reply.as_ref().unwrap().try_recv() {
-                    Err(TryRecvError::Empty) => return glib::ControlFlow::Continue,
-                    Err(TryRecvError::Disconnected) => Err(DbError::ActorStopped),
-                    Ok(result) => result,
+        // Event-driven wakeup via GLib thread pool instead of a 20 ms polling timer.
+        glib::spawn_future_local(async move {
+            let res = gtk4::gio::spawn_blocking(move || {
+                let result = rx.recv().unwrap_or(Err(DbError::ActorStopped));
+                let completed = match &result {
+                    Ok(()) => Ok(()),
+                    Err(e) => Err(DbError::Io(std::io::Error::other(e.to_string()))),
                 };
-                edit.timer = None;
-                drop(inner);
-                bus.finish(id, result);
-                glib::ControlFlow::Break
-            },
-        ));
+                slot.complete(completed);
+                result
+            })
+            .await
+            .unwrap_or(Err(DbError::ActorStopped));
+            let still_current = bus
+                .inner
+                .borrow()
+                .pending
+                .get(&id)
+                .is_some_and(|e| e.seq == seq);
+            if still_current {
+                bus.finish(id, res);
+            }
+        });
     }
 
     fn finish(&self, note_id: i64, result: Result<(), DbError>) -> bool {
@@ -195,8 +246,10 @@ impl SyncBus {
             }
             Err(e) => {
                 let mut inner = self.inner.borrow_mut();
-                let edit = inner.pending.get_mut(&note_id).unwrap();
-                edit.reply = None;
+                let Some(edit) = inner.pending.get_mut(&note_id) else {
+                    return false;
+                };
+                edit.in_flight = None;
                 edit.error = Some(e.to_string());
                 SaveStatus::Failed(e.to_string())
             }
@@ -208,14 +261,19 @@ impl SyncBus {
 
     pub fn flush(&self, id: i64) -> bool {
         let mut inner = self.inner.borrow_mut();
-        let Some(edit) = inner.pending.get_mut(&id) else {
+        if !inner.pending.contains_key(&id) {
             return true;
-        };
+        }
+        // Invalidate any pending async completion callback from a prior seq.
+        inner.next_id += 1;
+        let next_seq = inner.next_id;
+        let edit = inner.pending.get_mut(&id).unwrap();
+        edit.seq = next_seq;
         if let Some(timer) = edit.timer.take() {
             timer.remove();
         }
-        let result = match edit.reply.take() {
-            Some(reply) => reply.recv().unwrap_or(Err(DbError::ActorStopped)),
+        let result = match edit.in_flight.take() {
+            Some(slot) => slot.wait(),
             None => self
                 .db
                 .update_note_content(id, edit.title.clone(), edit.doc.clone()),

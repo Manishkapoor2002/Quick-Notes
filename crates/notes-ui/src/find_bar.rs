@@ -66,10 +66,15 @@ impl FindBar {
         );
 
         ensure_find_tags(&buf.tag_table());
-        for &(s, e) in &found {
-            let si = buf.iter_at_offset(s);
-            let ei = buf.iter_at_offset(e);
-            buf.apply_tag_by_name(TAG_FIND_MATCH, &si, &ei);
+        if let Some(tag) = buf.tag_table().lookup(TAG_FIND_MATCH) {
+            // Advance linearly across sorted match ranges instead of re-seeking from offset 0.
+            let mut iter = buf.start_iter();
+            let mut end_iter = iter;
+            for &(s, e) in &found {
+                iter.set_offset(s);
+                end_iter.set_offset(e);
+                buf.apply_tag(&tag, &iter, &end_iter);
+            }
         }
 
         let total = found.len();
