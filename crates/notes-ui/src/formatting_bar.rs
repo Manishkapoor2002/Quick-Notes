@@ -25,6 +25,7 @@ fn restore_undo_entry(
     on_restore_meta: Option<&Rc<dyn Fn(&UndoEntry)>>,
 ) {
     undo_stack.borrow_mut().restoring = true;
+    undo_stack.borrow_mut().rendering = true;
     if let Some(meta_cb) = on_restore_meta {
         meta_cb(entry);
     }
@@ -36,7 +37,13 @@ fn restore_undo_entry(
     } else {
         load_rich_doc(tv, &entry.doc, on_changed.clone());
     }
-    restore_cursor_offset(&tv.buffer(), entry.cursor_offset);
+    let buf = tv.buffer();
+    restore_cursor_offset(&buf, entry.cursor_offset);
+    if entry.selection_bound != entry.cursor_offset {
+        let bound = buf.iter_at_offset(entry.selection_bound.clamp(0, buf.char_count()));
+        buf.select_range(&buf.iter_at_mark(&buf.get_insert()), &bound);
+    }
+    undo_stack.borrow_mut().rendering = false;
     on_changed();
     undo_stack.borrow_mut().restoring = false;
     undo_stack.borrow().notify();

@@ -28,3 +28,4 @@ done
 cargo test --workspace --locked
 cargo test --workspace --locked -- --test-threads=1
 cargo test -p notes-ui --locked hub::hub_lock_sync_and_restore -- --ignored --exact
+cargo test -p notes-ui --locked block_move::tests::reorder -- --ignored --exact

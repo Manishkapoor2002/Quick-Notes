@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gtk4::{glib, prelude::*};
-use notes_core::{NoteStyle, RichDoc};
+use notes_core::{BlockMove, NoteStyle, RichDoc};
 use notes_db::{DbError, DbHandle};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
@@ -16,6 +16,7 @@ pub enum SyncEvent {
         status: SaveStatus,
     },
     NoteContentUpdated {
+        movement: Option<BlockMove>,
         note_id: i64,
         title: String,
         doc: RichDoc,
@@ -122,6 +123,17 @@ impl SyncBus {
     // Replacing an edit cancels its callback. Already submitted writes are
     // FIFO on the same actor channel, so an older write can never arrive last.
     pub fn edit(&self, note_id: i64, title: String, doc: RichDoc, source_id: u64) {
+        self.edit_with_move(note_id, title, doc, source_id, None);
+    }
+
+    pub fn edit_with_move(
+        &self,
+        note_id: i64,
+        title: String,
+        doc: RichDoc,
+        source_id: u64,
+        movement: Option<BlockMove>,
+    ) {
         let bus = self.clone();
         let timer = glib::timeout_add_local_once(Duration::from_millis(400), move || {
             bus.begin_save(note_id);
@@ -141,6 +153,7 @@ impl SyncBus {
             status: SaveStatus::Saving,
         });
         self.publish(SyncEvent::NoteContentUpdated {
+            movement,
             note_id,
             title,
             doc,

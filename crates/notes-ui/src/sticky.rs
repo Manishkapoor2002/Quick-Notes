@@ -168,7 +168,8 @@ fn build_sticky_window(
 
     let surface = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     surface.append(&title_entry);
-    surface.append(&scroll);
+    let move_overlay = crate::block_move::wrap(&scroll);
+    surface.append(&move_overlay);
     let save_status = gtk4::Button::builder().css_classes(["flat"]).build();
     show_save_status(&save_status, &SaveStatus::Saved);
     let retry = bus.clone();
@@ -193,7 +194,7 @@ fn build_sticky_window(
         let is_syncing = is_syncing.clone();
         let undo_s = undo_stack.clone();
         Rc::new(move || {
-            if *is_syncing.borrow() {
+            if *is_syncing.borrow() || undo_s.borrow().rendering {
                 return;
             }
             let title = title_entry.text().to_string();
@@ -207,7 +208,8 @@ fn build_sticky_window(
                 cursor_offset,
             );
             undo_s.borrow().notify();
-            bus.edit(note_id, title, doc, source_id);
+            let movement = undo_s.borrow_mut().movement.take();
+            bus.edit_with_move(note_id, title, doc, source_id, movement);
         })
     };
 
@@ -221,13 +223,34 @@ fn build_sticky_window(
     *is_syncing.borrow_mut() = false;
 
     let shortcuts = Rc::new(RefCell::new(load_shortcut_config(&db)));
+    crate::block_move::install(
+        &move_overlay,
+        &text_view,
+        undo_stack.clone(),
+        schedule_save.clone(),
+        {
+            let syncing = is_syncing.clone();
+            let title = title_entry.downgrade();
+            Rc::new(move || {
+                if *syncing.borrow() {
+                    return None;
+                }
+                Some((
+                    note_id,
+                    title.upgrade()?.text().to_string(),
+                    notes_core::NoteStyle::default(),
+                ))
+            })
+        },
+        shortcuts.clone(),
+    );
     attach_editor_shortcuts(&text_view, schedule_save.clone(), shortcuts.clone());
     attach_undo_redo_shortcuts(
         &surface,
         &text_view,
         schedule_save.clone(),
-        shortcuts,
-        undo_stack,
+        shortcuts.clone(),
+        undo_stack.clone(),
         None,
     );
     attach_link_click_handler(&text_view);
@@ -319,6 +342,7 @@ fn build_sticky_window(
                 show_save_status(&save_status, status);
             }
             SyncEvent::NoteContentUpdated {
+                movement,
                 note_id: id,
                 title,
                 doc,
@@ -328,7 +352,13 @@ fn build_sticky_window(
                 if title_entry.text().as_str() != title.as_str() {
                     title_entry.set_text(title);
                 }
-                crate::rich_codec::sync_rich_doc(&text_view, doc, cb.clone());
+                undo_stack.borrow_mut().push_full(
+                    title.clone(),
+                    doc.clone(),
+                    notes_core::NoteStyle::default(),
+                    cursor_char_offset(&text_view.buffer()),
+                );
+                crate::rich_codec::sync_rich_doc(&text_view, doc, *movement, cb.clone());
                 *is_syncing.borrow_mut() = false;
             }
             SyncEvent::NoteStyleUpdated {

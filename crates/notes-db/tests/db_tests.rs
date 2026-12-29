@@ -533,3 +533,44 @@ fn failed_backup_install_reopens_original_database() {
         note.title
     );
 }
+
+#[test]
+fn moved_blocks_survive_revision_backup_search_and_reopen() {
+    let (dir, actor) = spawn_test_actor();
+    let db = actor.handle();
+    let original = RichDoc::from_plain_text("alpha\nbeta\ngamma");
+    let id = db
+        .create_note(NewNote {
+            doc: original.clone(),
+            ..Default::default()
+        })
+        .unwrap()
+        .id;
+    let mut moved = original.clone();
+    moved.move_block(2, 0);
+    db.update_note_content(id, "order", moved.clone()).unwrap();
+    let revision = db.create_note_revision(id, "moved", true).unwrap();
+    db.update_note_content(id, "order", original).unwrap();
+    let restored = db.restore_note_revision(revision.id).unwrap();
+    assert_eq!(RichDoc::from_json(&restored.body_json).unwrap(), moved);
+    let backup = db
+        .backup_interval_now(BackupPolicy::default())
+        .unwrap()
+        .unwrap();
+    db.update_note_content(id, "order", RichDoc::from_plain_text("overwritten"))
+        .unwrap();
+    db.restore_from_backup(backup).unwrap();
+    actor.shutdown().unwrap();
+    let reopened =
+        DbActor::spawn(dir.path().join("data/notes.db"), dir.path().join("backups")).unwrap();
+    let db = reopened.handle();
+    let note = db.get_note(id).unwrap().unwrap();
+    assert_eq!(note.plain_text, "gamma\nalpha\nbeta");
+    assert_eq!(RichDoc::from_json(&note.body_json).unwrap(), moved);
+    assert_eq!(db.search_notes("gamma", false, 10).unwrap()[0].note_id, id);
+    assert!(
+        db.search_notes("overwritten", false, 10)
+            .unwrap()
+            .is_empty()
+    );
+}

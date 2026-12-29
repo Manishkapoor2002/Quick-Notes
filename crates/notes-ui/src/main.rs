@@ -1,5 +1,6 @@
 mod appearance;
 mod backup_ui;
+mod block_move;
 mod dialogs;
 mod find_bar;
 mod formatting_bar;
