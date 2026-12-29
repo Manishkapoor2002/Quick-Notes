@@ -30,6 +30,8 @@ jobs:
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Verify installer safeguards with disposable fixtures
+        run: ./scripts/test-installer.sh
       - name: Run full workspace with GTK and the Hub interaction test
         run: ./scripts/test-gtk.sh
 

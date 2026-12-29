@@ -103,14 +103,16 @@ cd Quick-Notes
 ./scripts/install.sh
 ```
 
-The installer walks through 5 stages:
-1. Checks for an existing installation (APT, RPM, Pacman, Flatpak, binaries, and XDG paths).
-2. If found, lets you choose **1) Remove Current Version Only** (preserves all notes, settings & backups), **2) Remove Everything (Deep Clean)** (requires extra confirmation), or **3) Cancel**.
-3. Detects your Linux distribution and version safely from `/etc/os-release`.
-4. Checks missing build dependencies, runs workspace tests, builds the release binary, and generates the native package.
-5. Installs the generated package automatically.
+The installer checks dependencies, runs the workspace tests and builds a fresh package under `target/installer/run.*/`. On Ubuntu and Debian it verifies the Debian package and simulates the APT transaction with removals disabled. If Quick Notes is running, quit it from the tray when prompted so pending saves finish. The installer upgrades the package in place and checks the installed version, executable and launcher.
 
-Useful flags: `--dry-run`, `-y` / `--yes` (preserves user data by default), `--skip-tests`, `--no-install`.
+- `--no-install` builds and verifies only. Install the build tools first. This mode never invokes sudo.
+- `--dry-run` prints the planned steps without building or installing.
+- `--yes` accepts installation prompts and stops if Quick Notes is still running.
+- `--skip-tests` skips workspace tests. User data is preserved by default and `--keep-data` remains accepted.
+
+Before the first launch of an upgrade, close Quick Notes and keep a verified copy of the entire data directory, including SQLite sidecars and media. The first launch can upgrade the database schema. If a package transaction fails, inspect the package manager status before retrying. Older builds may be unable to read a migrated database.
+
+To reproduce the desktop checks, run `./scripts/test-gtk.sh` with `gtk4-broadwayd` installed. Run `./scripts/test-installer.sh` for the sandboxed installer tests.
 
 #### Manual Build Commands
 ```bash
@@ -175,7 +177,7 @@ Quick-Notes/
 ├── data/                       # .desktop entry, SVG icon, AppStream metainfo, Flatpak manifest
 ├── packaging/                  # Arch PKGBUILD/.SRCINFO, RPM spec, AppImage builder, Flathub assets
 ├── scripts/
-│   ├── install.sh              # Automated 5-stage cross-distro installer
+│   ├── install.sh              # Verified in-place installer
 │   └── build-packages.sh       # Local test, deny check, build, and packaging script
 └── .github/workflows/
     └── release.yml             # Multi-distro CI (.deb, .rpm, Arch) + GitHub Release publishing
@@ -187,10 +189,10 @@ Quick-Notes/
 
 - **App fails silently from the desktop menu:** Run `quicknotes` from a terminal. Starting in `v1.1.0`, database/startup errors also display a native error dialog with a **Copy Details** button.
 - **Database schema version mismatch:** If a database was created by a newer build, Quick Notes refuses to downgrade it automatically (`DbError::SchemaTooNew`). Restore a compatible backup from `~/.local/share/quicknotes/backups/` or install the matching version.
-- **Old window appears after rebuilding:** Quick Notes is single-instance (`io.github.quicknotes.QuickNotes`). Run `pkill -x quicknotes` before launching a newly built local binary.
+- **Old window appears after rebuilding:** Quick Notes is single-instance (`io.github.quicknotes.QuickNotes`). Quit Quick Notes from its tray menu and let it finish saving before launching the new binary.
 - **Wayland global shortcut not registering:** Confirm `xdg-desktop-portal` is running, or bind `quicknotes --quick-add` in your desktop environment's Keyboard Shortcuts settings.
 - **System-password locking unavailable:** Requires `/usr/bin/pkexec` and a running desktop Polkit agent (disabled inside Flatpak sandboxes).
-- **Where user data lives:** `${XDG_DATA_HOME:-$HOME/.local/share}/quicknotes/` (database, `media/`, `backups/`). Uninstalling packages preserves this directory unless you explicitly select **Deep Clean** in `./scripts/install.sh`.
+- **Where user data lives:** `${XDG_DATA_HOME:-$HOME/.local/share}/quicknotes/` (database, `media/`, `backups/`). Package upgrades and removals preserve this directory. The separate interactive command `./scripts/install.sh --deep-clean` permanently deletes local notes, media, backups and settings after confirmation. It leaves installed packages in place.
 
 ---
 
