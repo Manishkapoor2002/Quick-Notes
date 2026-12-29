@@ -1,7 +1,6 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::time::Duration;
 
 use adw::prelude::*;
 use chrono::{Local, TimeZone};
@@ -10,18 +9,17 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use notes_core::{
-    AppTheme, BackupPolicy, NewNote, Note, NoteFilter, NoteStyle, RichDoc, ShortcutConfig,
-    export_notes_to_zip, markdown_body_to_rich_doc, markdown_to_rich_doc, rich_doc_to_markdown,
-    rich_doc_to_plain_text,
+    AppTheme, BackupPolicy, NewNote, NoteFilter, NoteStyle, RichDoc, ShortcutConfig,
+    export_notes_to_zip, markdown_to_rich_doc, rich_doc_to_markdown, rich_doc_to_plain_text,
 };
-use notes_db::DbHandle;
+use notes_db::{DbHandle, repo::NoteSummary as NoteRowItem};
 use notes_desktop::auth::verify_system_password_async;
 use notes_desktop::shortcuts::HotkeyStatus;
 
 use crate::appearance::{apply_note_style, build_appearance_popover, show_preferences_dialog};
 use crate::dialogs::{
     show_add_tag_dialog, show_auth_cancelled_dialog, show_delete_folder_dialog,
-    show_delete_note_dialog, show_empty_trash_dialog, show_new_folder_dialog,
+    show_delete_note_dialog, show_empty_trash_dialog, show_new_folder_dialog, show_operation_error,
 };
 use crate::find_bar::{FindBar, build_find_bar};
 use crate::formatting_bar::{
@@ -31,29 +29,11 @@ use crate::formatting_bar::{
 use crate::history_ui::show_note_history_dialog;
 use crate::pdf_export::export_note_to_pdf;
 use crate::rich_codec::{
-    DocUndoStack, UndoEntry, apply_markdown_syntax_highlighting, attach_link_click_handler,
-    create_tag_table, cursor_char_offset, extract_rich_doc, load_rich_doc,
+    DocUndoStack, UndoEntry, attach_link_click_handler, create_tag_table, cursor_char_offset,
+    extract_rich_doc, load_rich_doc,
 };
 use crate::sticky::StickyManager;
-use crate::sync_bus::{SyncBus, SyncEvent};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum EditorMode {
-    Rich,
-    MarkdownRaw,
-    MarkdownSplit,
-}
-
-struct NoteRowItem {
-    id: i64,
-    title: String,
-    preview: String,
-    updated_at: i64,
-    is_pinned: bool,
-    is_locked_effective: bool,
-    is_trashed: bool,
-    bg_color: Option<String>,
-}
+use crate::sync_bus::{SaveStatus, SyncBus, SyncEvent, show_save_status};
 
 struct HubState {
     app: adw::Application,
@@ -73,10 +53,10 @@ struct HubState {
     unlocked_folders: HashSet<i64>,
     is_loading_note: bool,
     is_refreshing_list: bool,
+    list_generation: u64,
+    restore_epoch: u64,
+    cards: HashMap<i64, (NoteRowItem, gtk4::ListBoxRow)>,
     is_refreshing_folders: bool,
-    editor_mode: EditorMode,
-    dirty_note: Option<(i64, String, RichDoc)>,
-    debounce_source: Option<glib::SourceId>,
 }
 
 #[derive(Clone)]
@@ -102,9 +82,7 @@ struct HubWidgets {
     editor_vbox: gtk4::Box,
     title_entry: gtk4::Entry,
     text_view: gtk4::TextView,
-    preview_view: gtk4::TextView,
-    preview_scroll: gtk4::ScrolledWindow,
-    editor_split_paned: gtk4::Paned,
+    save_status: gtk4::Button,
     stats_label: gtk4::Label,
     pin_btn: gtk4::ToggleButton,
     lock_btn: gtk4::ToggleButton,
@@ -119,10 +97,6 @@ struct HubWidgets {
     trash_btn: gtk4::Button,
     restore_btn: gtk4::Button,
     delete_perm_btn: gtk4::Button,
-    mode_pill: gtk4::Box,
-    rich_mode_btn: gtk4::ToggleButton,
-    md_raw_btn: gtk4::ToggleButton,
-    md_split_btn: gtk4::ToggleButton,
     find_bar: FindBar,
     tags_wrap: gtk4::Box,
     theme_btn: gtk4::Button,
@@ -137,6 +111,20 @@ pub fn build_main_hub(
     hotkey_status: Rc<RefCell<HotkeyStatus>>,
     is_quitting: Rc<RefCell<bool>>,
 ) -> adw::ApplicationWindow {
+    build_hub_widgets(app, db, bus, sticky_mgr, app_id, hotkey_status, is_quitting)
+        .1
+        .window
+}
+
+fn build_hub_widgets(
+    app: &adw::Application,
+    db: DbHandle,
+    bus: SyncBus,
+    sticky_mgr: StickyManager,
+    app_id: &'static str,
+    hotkey_status: Rc<RefCell<HotkeyStatus>>,
+    is_quitting: Rc<RefCell<bool>>,
+) -> (Rc<RefCell<HubState>>, HubWidgets) {
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Quick Notes")
@@ -385,30 +373,6 @@ pub fn build_main_hub(
         .css_classes(["destructive-action"])
         .visible(false)
         .build();
-    let rich_mode_btn = gtk4::ToggleButton::builder()
-        .label("Rich")
-        .active(true)
-        .tooltip_text("Rich Text WYSIWYG Mode")
-        .build();
-    let md_raw_btn = gtk4::ToggleButton::builder()
-        .label("MD")
-        .tooltip_text("Raw Markdown Mode (Ctrl+Shift+M)")
-        .build();
-    md_raw_btn.set_group(Some(&rich_mode_btn));
-    let md_split_btn = gtk4::ToggleButton::builder()
-        .label("Split")
-        .tooltip_text("Side-by-Side Markdown + Live Preview")
-        .build();
-    md_split_btn.set_group(Some(&rich_mode_btn));
-
-    let mode_pill = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Horizontal)
-        .css_classes(["linked"])
-        .build();
-    mode_pill.append(&rich_mode_btn);
-    mode_pill.append(&md_raw_btn);
-    mode_pill.append(&md_split_btn);
-
     editor_header.pack_start(&pin_btn);
     editor_header.pack_start(&lock_btn);
     editor_header.pack_start(&move_folder_btn);
@@ -419,7 +383,6 @@ pub fn build_main_hub(
     editor_header.pack_end(&trash_btn);
     editor_header.pack_end(&delete_perm_btn);
     editor_header.pack_end(&restore_btn);
-    editor_header.pack_end(&mode_pill);
 
     let title_entry = gtk4::Entry::builder()
         .placeholder_text("Note title…")
@@ -454,35 +417,9 @@ pub fn build_main_hub(
         .child(&text_view)
         .build();
 
-    let preview_tag_table = create_tag_table();
-    let preview_buffer = gtk4::TextBuffer::new(Some(&preview_tag_table));
-    let preview_view = gtk4::TextView::builder()
-        .buffer(&preview_buffer)
-        .editable(false)
-        .cursor_visible(false)
-        .wrap_mode(gtk4::WrapMode::WordChar)
-        .vexpand(true)
-        .hexpand(true)
-        .css_classes(["note-editor-view"])
-        .build();
-    attach_link_click_handler(&preview_view);
-    let preview_scroll = gtk4::ScrolledWindow::builder()
-        .vexpand(true)
-        .hexpand(true)
-        .visible(false)
-        .child(&preview_view)
-        .build();
-
-    let editor_split_paned = gtk4::Paned::builder()
-        .orientation(gtk4::Orientation::Horizontal)
-        .start_child(&editor_scroll)
-        .end_child(&preview_scroll)
-        .shrink_start_child(false)
-        .shrink_end_child(false)
-        .vexpand(true)
-        .hexpand(true)
-        .build();
-
+    let save_status = gtk4::Button::builder().css_classes(["flat"]).build();
+    let footer = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    footer.append(&save_status);
     let stats_label = gtk4::Label::builder()
         .label("0 words • 0 chars • 1 min read")
         .xalign(1.0)
@@ -504,8 +441,10 @@ pub fn build_main_hub(
     editor_vbox.append(&tags_wrap);
     editor_vbox.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
     editor_vbox.append(&find_bar.revealer);
-    editor_vbox.append(&editor_split_paned);
-    editor_vbox.append(&stats_label);
+    editor_vbox.append(&editor_scroll);
+    stats_label.set_hexpand(true);
+    footer.append(&stats_label);
+    editor_vbox.append(&footer);
 
     let empty_status = adw::StatusPage::builder()
         .icon_name("document-edit-symbolic")
@@ -602,10 +541,10 @@ pub fn build_main_hub(
         unlocked_folders: HashSet::new(),
         is_loading_note: false,
         is_refreshing_list: false,
+        list_generation: 0,
+        restore_epoch: 0,
+        cards: HashMap::new(),
         is_refreshing_folders: false,
-        editor_mode: EditorMode::Rich,
-        dirty_note: None,
-        debounce_source: None,
     }));
 
     let widgets = HubWidgets {
@@ -630,9 +569,7 @@ pub fn build_main_hub(
         editor_vbox: editor_vbox.clone(),
         title_entry,
         text_view: text_view.clone(),
-        preview_view,
-        preview_scroll,
-        editor_split_paned,
+        save_status,
         stats_label,
         pin_btn,
         lock_btn,
@@ -647,10 +584,6 @@ pub fn build_main_hub(
         trash_btn,
         restore_btn,
         delete_perm_btn,
-        mode_pill,
-        rich_mode_btn,
-        md_raw_btn,
-        md_split_btn,
         find_bar,
         tags_wrap,
         theme_btn,
@@ -729,7 +662,7 @@ pub fn build_main_hub(
             &window,
             Rc::new(move || s_get.borrow().selected_note_style.clone()),
             Rc::new(move |new_style| {
-                let (db, note_id, bus, src_id, undo_rc, mode) = {
+                let (db, note_id, bus, src_id, undo_rc) = {
                     let st = s_set.borrow();
                     if is_selected_note_locked_ref(&st) {
                         return;
@@ -743,18 +676,12 @@ pub fn build_main_hub(
                         st.bus.clone(),
                         st.hub_source_id,
                         st.undo_stack.clone(),
-                        st.editor_mode,
                     )
                 };
                 if let Some(id) = note_id {
                     let title = wc.title_entry.text().to_string();
                     let buf = wc.text_view.buffer();
-                    let doc = if matches!(mode, EditorMode::MarkdownRaw | EditorMode::MarkdownSplit) {
-                        let raw = buf.text(&buf.start_iter(), &buf.end_iter(), false).to_string();
-                        markdown_body_to_rich_doc(&raw)
-                    } else {
-                        extract_rich_doc(&buf)
-                    };
+                    let doc = extract_rich_doc(&buf);
                     let cursor_offset = cursor_char_offset(&buf);
                     undo_rc.borrow_mut().push_full(
                         title,
@@ -783,7 +710,7 @@ pub fn build_main_hub(
     refresh_notes_list(&state, &widgets);
     set_editor_header_for_state(&widgets, false, false);
 
-    window
+    (state, widgets)
 }
 
 fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
@@ -995,9 +922,19 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
             let Some(id) = note_id else { return };
             let want_locked = btn.is_active();
             if want_locked {
-                flush_dirty_now(&state);
-                let _ = db.set_note_locked(id, true);
+                if !bus.flush(id) || db.set_note_locked(id, true).is_err() {
+                    state.borrow_mut().is_loading_note = true;
+                    btn.set_active(false);
+                    state.borrow_mut().is_loading_note = false;
+                    show_operation_error(
+                        &wc.window,
+                        "Could not lock note",
+                        "Check storage and retry saving.",
+                    );
+                    return;
+                }
                 state.borrow_mut().unlocked_notes.remove(&id);
+                clear_note_rows(&state, &wc);
                 bus.publish(SyncEvent::NoteLocked { note_id: id });
                 load_note_into_editor(&state, &wc, id);
                 refresh_notes_list(&state, &wc);
@@ -1053,9 +990,18 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
             if is_selected_note_locked(&state) {
                 return;
             }
-            let s = state.borrow();
-            if let Some(note_id) = s.selected_note_id {
-                s.sticky_mgr.open_note(&s.app, &s.db, &s.bus, note_id);
+            let (app, db, bus, manager, selected) = {
+                let s = state.borrow();
+                (
+                    s.app.clone(),
+                    s.db.clone(),
+                    s.bus.clone(),
+                    s.sticky_mgr.clone(),
+                    s.selected_note_id,
+                )
+            };
+            if let Some(note_id) = selected {
+                manager.open_note(&app, &db, &bus, note_id);
             }
         });
     }
@@ -1079,13 +1025,18 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                         let s = st_c.borrow();
                         (s.db.clone(), s.bus.clone())
                     };
-                    flush_dirty_now(&st_c);
-                    let _ = db.set_note_trashed(id, true);
+                    if !bus.flush(id) || db.set_note_trashed(id, true).is_err() {
+                        show_operation_error(
+                            &wc_c.window,
+                            "Could not move note to Trash",
+                            "Check storage and retry saving.",
+                        );
+                        return;
+                    }
                     bus.publish(SyncEvent::NoteTrashed { note_id: id });
                     st_c.borrow_mut().selected_note_id = None;
                     wc_c.editor_stack.set_visible_child_name("empty");
                     refresh_notes_list(&st_c, &wc_c);
-                    refresh_tags(&st_c, &wc_c);
                     refresh_tags(&st_c, &wc_c);
 
                     let toast = adw::Toast::builder()
@@ -1120,7 +1071,10 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                 (s.db.clone(), s.selected_note_id)
             };
             if let Some(id) = note_id {
-                let _ = db.set_note_trashed(id, false);
+                if let Err(e) = db.set_note_trashed(id, false) {
+                    show_operation_error(&wc.window, "Restore failed", &e.to_string());
+                    return;
+                }
                 state.borrow_mut().selected_note_id = None;
                 wc.editor_stack.set_visible_child_name("empty");
                 refresh_notes_list(&state, &wc);
@@ -1143,7 +1097,10 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                 let wc_c = wc.clone();
                 show_delete_note_dialog(&win, &title, true, move || {
                     let db = st_c.borrow().db.clone();
-                    let _ = db.delete_note_permanently(id);
+                    if let Err(e) = db.delete_note_permanently(id) {
+                        show_operation_error(&wc_c.window, "Delete failed", &e.to_string());
+                        return;
+                    }
                     st_c.borrow_mut().selected_note_id = None;
                     wc_c.editor_stack.set_visible_child_name("empty");
                     refresh_notes_list(&st_c, &wc_c);
@@ -1257,10 +1214,14 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                 db,
                 note_id,
                 locked,
-                Rc::new(move || {
-                    refresh_notes_list(&s_res, &w_res);
-                    load_note_into_editor(&s_res, &w_res, note_id);
-                }),
+                restore_hooks(
+                    &state,
+                    &wc,
+                    Rc::new(move || {
+                        refresh_notes_list(&s_res, &w_res);
+                        load_note_into_editor(&s_res, &w_res, note_id);
+                    }),
+                ),
             );
         });
     }
@@ -1400,264 +1361,169 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                 app_id,
                 &hk,
                 sc,
-                Rc::new(move || {
-                    {
-                        let mut s = s_res.borrow_mut();
-                        s.selected_note_id = None;
-                        s.unlocked_notes.clear();
-                        s.unlocked_folders.clear();
-                        s.sticky_mgr.close_all();
-                    }
-                    w_res.editor_stack.set_visible_child_name("empty");
-                    refresh_folders(&s_res, &w_res);
-                    refresh_tags(&s_res, &w_res);
-                    refresh_notes_list(&s_res, &w_res);
-                }),
+                restore_hooks(
+                    &state,
+                    &wc,
+                    Rc::new(move || {
+                        {
+                            let mut s = s_res.borrow_mut();
+                            s.selected_note_id = None;
+                            s.unlocked_notes.clear();
+                            s.unlocked_folders.clear();
+                        }
+                        w_res.editor_stack.set_visible_child_name("empty");
+                        refresh_folders(&s_res, &w_res);
+                        refresh_tags(&s_res, &w_res);
+                        refresh_notes_list(&s_res, &w_res);
+                    }),
+                ),
             );
         });
     }
 
-    // Export / Import handlers
-    {
+    // Export a committed snapshot, never an older copy behind a pending save.
+    for (button, extension) in [
+        (&w.export_md_btn, "md"),
+        (&w.export_txt_btn, "txt"),
+        (&w.export_pdf_btn, "pdf"),
+    ] {
         let state = state.clone();
-        let win = w.window.clone();
-        let pop = w.export_pop.clone();
-        w.export_md_btn.connect_clicked(move |_| {
-            pop.popdown();
-            if is_selected_note_locked(&state) {
+        let wc = w.clone();
+        button.connect_clicked(move |_| {
+            wc.export_pop.popdown();
+            let Some(id) = state.borrow().selected_note_id else {
+                wc.toast_overlay
+                    .add_toast(adw::Toast::new("Select a note to export."));
+                return;
+            };
+            if !flush_dirty_now(&state) {
                 return;
             }
-            let Some(note_id) = state.borrow().selected_note_id else {
+            let db = state.borrow().db.clone();
+            let Ok(Some(note)) = db.get_note(id) else {
+                show_operation_error(
+                    &wc.window,
+                    "Export failed",
+                    "Could not read the selected note.",
+                );
                 return;
             };
-            let Ok(Some(note)) = state.borrow().db.get_note(note_id) else {
+            let (Ok(mut folders), Ok(trash)) = (db.list_folders(), db.list_trashed_folders())
+            else {
+                show_operation_error(
+                    &wc.window,
+                    "Export failed",
+                    "Could not verify folder locks.",
+                );
                 return;
             };
-            let doc = RichDoc::from_json(&note.body_json)
-                .unwrap_or_else(|_| RichDoc::from_plain_text(&note.plain_text));
-            let content = rich_doc_to_markdown(&note.title, &doc);
-            let dialog = gtk4::FileDialog::builder()
-                .title("Export Note as Markdown")
-                .initial_name("note.md")
-                .build();
-            dialog.save(Some(&win), None::<&gtk4::gio::Cancellable>, move |res| {
-                if let Ok(file) = res
-                    && let Some(path) = file.path() {
-                        let _ = std::fs::write(path, content.as_bytes());
-                    }
-            });
-        });
-    }
-    {
-        let state = state.clone();
-        let win = w.window.clone();
-        let pop = w.export_pop.clone();
-        w.export_pdf_btn.connect_clicked(move |_| {
-            pop.popdown();
-            if is_selected_note_locked(&state) {
+            folders.extend(trash);
+            if is_note_effectively_locked_ref(&state.borrow(), &note, &folders) {
+                wc.toast_overlay
+                    .add_toast(adw::Toast::new("Unlock the note before exporting."));
                 return;
             }
-            let Some(note_id) = state.borrow().selected_note_id else { return };
-            let Ok(Some(note)) = state.borrow().db.get_note(note_id) else { return };
             let doc = RichDoc::from_json(&note.body_json)
                 .unwrap_or_else(|_| RichDoc::from_plain_text(&note.plain_text));
-            let title = note.title.clone();
-            let dialog = gtk4::FileDialog::builder()
-                .title("Download Note as PDF")
-                .initial_name(format!(
-                    "{}.pdf",
-                    if note.title.is_empty() { "note" } else { &note.title }
-                ))
-                .build();
-            dialog.save(Some(&win), None::<&gtk4::gio::Cancellable>, move |res| {
-                if let Ok(file) = res
-                    && let Some(path) = file.path() {
-                        let _ = export_note_to_pdf(&title, &doc, &path);
-                    }
-            });
-        });
-    }
-    {
-        let state = state.clone();
-        let win = w.window.clone();
-        let pop = w.export_pop.clone();
-        w.export_txt_btn.connect_clicked(move |_| {
-            pop.popdown();
-            if is_selected_note_locked(&state) {
-                return;
-            }
-            let Some(note_id) = state.borrow().selected_note_id else {
-                return;
+            let name = if extension == "pdf" && !note.title.is_empty() {
+                &note.title
+            } else {
+                "note"
             };
-            let Ok(Some(note)) = state.borrow().db.get_note(note_id) else {
-                return;
-            };
-            let doc = RichDoc::from_json(&note.body_json)
-                .unwrap_or_else(|_| RichDoc::from_plain_text(&note.plain_text));
-            let content = rich_doc_to_plain_text(&note.title, &doc);
-            let dialog = gtk4::FileDialog::builder()
-                .title("Export Note as Plain Text")
-                .initial_name("note.txt")
-                .build();
-            dialog.save(Some(&win), None::<&gtk4::gio::Cancellable>, move |res| {
-                if let Ok(file) = res
-                    && let Some(path) = file.path() {
-                        let _ = std::fs::write(path, content.as_bytes());
-                    }
-            });
-        });
-    }
-    {
-        let state = state.clone();
-        let win = w.window.clone();
-        let pop = w.export_pop.clone();
-        w.export_pdf_btn.connect_clicked(move |_| {
-            pop.popdown();
-            if is_selected_note_locked(&state) {
-                return;
-            }
-            let Some(note_id) = state.borrow().selected_note_id else { return };
-            let Ok(Some(note)) = state.borrow().db.get_note(note_id) else { return };
-            let doc = RichDoc::from_json(&note.body_json)
-                .unwrap_or_else(|_| RichDoc::from_plain_text(&note.plain_text));
-            let title = note.title.clone();
-            let dialog = gtk4::FileDialog::builder()
-                .title("Download Note as PDF")
-                .initial_name(format!(
-                    "{}.pdf",
-                    if note.title.is_empty() { "note" } else { &note.title }
-                ))
-                .build();
-            dialog.save(Some(&win), None::<&gtk4::gio::Cancellable>, move |res| {
-                if let Ok(file) = res
-                    && let Some(path) = file.path() {
-                        let _ = export_note_to_pdf(&title, &doc, &path);
-                    }
-            });
-        });
-    }
-    {
-        let state = state.clone();
-        let win = w.window.clone();
-        let pop = w.export_pop.clone();
-        w.export_zip_btn.connect_clicked(move |_| {
-            pop.popdown();
-            let (db, unlocked_notes, unlocked_folders) = {
-                let s = state.borrow();
-                (
-                    s.db.clone(),
-                    s.unlocked_notes.clone(),
-                    s.unlocked_folders.clone(),
-                )
-            };
-            let locked_folders: HashSet<i64> = db
-                .list_folders()
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|f| f.is_locked && !unlocked_folders.contains(&f.id))
-                .map(|f| f.id)
-                .collect();
-            let notes: Vec<Note> = db
-                .list_notes(NoteFilter::All)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|n| {
-                    !(n.is_locked && !unlocked_notes.contains(&n.id))
-                        && !n.folder_id.is_some_and(|fid| locked_folders.contains(&fid))
-                })
-                .collect();
-            // Pass only unlocked folders so export_notes_to_zip does not re-filter session-unlocked ones
-            let folders: Vec<_> = db
-                .list_folders()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|mut f| {
-                    if unlocked_folders.contains(&f.id) {
-                        f.is_locked = false;
-                    }
-                    f
-                })
-                .collect();
-            let dialog = gtk4::FileDialog::builder()
-                .title("Export All Notes (ZIP)")
-                .initial_name("quicknotes-export.zip")
-                .build();
-            dialog.save(Some(&win), None::<&gtk4::gio::Cancellable>, move |res| {
-                if let Ok(file) = res
-                    && let Some(path) = file.path() {
-                        let _ = export_notes_to_zip(&path, &notes, &folders);
-                    }
+            export_file(&wc.window, &format!("{name}.{extension}"), move |path| {
+                let text = match extension {
+                    "pdf" => return export_note_to_pdf(&note.title, &doc, path),
+                    "md" => rich_doc_to_markdown(&note.title, &doc),
+                    _ => rich_doc_to_plain_text(&note.title, &doc),
+                };
+                std::fs::write(path, text).map_err(|e| e.to_string())
             });
         });
     }
     {
         let state = state.clone();
         let wc = w.clone();
-        let win = w.window.clone();
-        let pop = w.export_pop.clone();
+        w.export_zip_btn.connect_clicked(move |_| {
+            wc.export_pop.popdown();
+            let (db, bus, unlocked) = {
+                let s = state.borrow();
+                (s.db.clone(), s.bus.clone(), s.unlocked_folders.clone())
+            };
+            if !bus.flush_all() {
+                show_operation_error(
+                    &wc.window,
+                    "Export paused",
+                    "Retry saving outstanding edits first.",
+                );
+                return;
+            }
+            let (Ok(notes), Ok(mut folders), Ok(trash)) = (
+                db.list_notes(NoteFilter::All),
+                db.list_folders(),
+                db.list_trashed_folders(),
+            ) else {
+                show_operation_error(
+                    &wc.window,
+                    "Export failed",
+                    "Could not read notes or verify folder locks.",
+                );
+                return;
+            };
+            folders.extend(trash);
+            for folder in &mut folders {
+                if unlocked.contains(&folder.id) {
+                    folder.is_locked = false;
+                }
+            }
+            export_file(&wc.window, "quicknotes-export.zip", move |path| {
+                export_notes_to_zip(path, &notes, &folders)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            });
+        });
+    }
+    {
+        let state = state.clone();
+        let wc = w.clone();
         w.import_btn.connect_clicked(move |_| {
-            pop.popdown();
+            wc.export_pop.popdown();
             let dialog = gtk4::FileDialog::builder()
                 .title("Import Markdown or Text Note")
                 .build();
             let state = state.clone();
-            let wc = wc.clone();
-            dialog.open(Some(&win), None::<&gtk4::gio::Cancellable>, move |res| {
-                const MAX_IMPORT_BYTES: usize = 10 * 1024 * 1024; // 10 MiB
-                if let Ok(file) = res
-                    && let Some(path) = file.path() {
+            let widgets = wc.clone();
+            let epoch = state.borrow().restore_epoch;
+            dialog.open(
+                Some(&wc.window),
+                None::<&gtk4::gio::Cancellable>,
+                move |res| {
+                    let Some(path) = local_path(&widgets.window, res) else {
+                        return;
+                    };
+                    glib::spawn_future_local(async move {
+                        let result = gtk4::gio::spawn_blocking(move || read_import(&path)).await;
+                        if state.borrow().restore_epoch != epoch {
+                            show_operation_error(
+                                &widgets.window,
+                                "Import cancelled",
+                                "The database changed. Choose the file again.",
+                            );
+                            return;
+                        }
                         let db = state.borrow().db.clone();
-                        let (tx, rx) = std::sync::mpsc::sync_channel::<Option<i64>>(1);
-                        std::thread::spawn(move || {
-                            use std::io::Read;
-                            let imported_id = (|| -> Option<i64> {
-                                let file = std::fs::File::open(&path).ok()?;
-                                let mut buf = Vec::new();
-                                file.take((MAX_IMPORT_BYTES + 1) as u64)
-                                    .read_to_end(&mut buf)
-                                    .ok()?;
-                                if buf.len() > MAX_IMPORT_BYTES {
-                                    return None;
-                                }
-                                let raw = String::from_utf8(buf).ok()?;
-                                let (parsed_title, doc) = markdown_to_rich_doc(&raw);
-                                let title = if parsed_title.is_empty() {
-                                    path.file_stem()
-                                        .and_then(|s| s.to_str())
-                                        .unwrap_or("Imported Note")
-                                        .to_string()
-                                } else {
-                                    parsed_title
-                                };
-                                db.create_note(NewNote {
-                                    title,
-                                    doc,
-                                    ..Default::default()
-                                })
-                                .ok()
-                                .map(|n| n.id)
-                            })();
-                            let _ = tx.send(imported_id);
-                        });
-                        let s_ui = state.clone();
-                        let w_ui = wc.clone();
-                        glib::timeout_add_local(Duration::from_millis(20), move || {
-                            match rx.try_recv() {
-                                Ok(Some(note_id)) => {
-                                    refresh_notes_list(&s_ui, &w_ui);
-                                    load_note_into_editor(&s_ui, &w_ui, note_id);
-                                    glib::ControlFlow::Break
-                                }
-                                Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                                    glib::ControlFlow::Break
-                                }
-                                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                                    glib::ControlFlow::Continue
-                                }
+                        let result = result
+                            .unwrap_or_else(|_| Err("Could not read the file.".into()))
+                            .and_then(|input| db.create_note(input).map_err(|e| e.to_string()));
+                        match result {
+                            Ok(note) => {
+                                refresh_notes_list(&state, &widgets);
+                                load_note_into_editor(&state, &widgets, note.id);
                             }
-                        });
-                    }
-            });
+                            Err(e) => show_operation_error(&widgets.window, "Import failed", &e),
+                        }
+                    });
+                },
+            );
         });
     }
 
@@ -1690,8 +1556,10 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                 && !mods.contains(gdk::ModifierType::SHIFT_MASK)
                 && matches!(key, gdk::Key::s | gdk::Key::S)
             {
-                if !is_selected_note_locked(&state) {
-                    flush_dirty_now(&state);
+                if state.borrow().selected_note_id.is_some()
+                    && !is_selected_note_locked(&state)
+                    && flush_dirty_now(&state)
+                {
                     wc.toast_overlay.add_toast(adw::Toast::new("Saved"));
                 }
                 return glib::Propagation::Stop;
@@ -1717,32 +1585,10 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         w.window.add_controller(key_ctrl);
     }
 
-    // Markdown Rich / MD / Split mode toggles
     {
         let state = state.clone();
-        let wc = w.clone();
-        w.rich_mode_btn.connect_toggled(move |btn| {
-            if !state.borrow().is_loading_note && btn.is_active() {
-                switch_editor_mode(&state, &wc, EditorMode::Rich);
-            }
-        });
-    }
-    {
-        let state = state.clone();
-        let wc = w.clone();
-        w.md_raw_btn.connect_toggled(move |btn| {
-            if !state.borrow().is_loading_note && btn.is_active() {
-                switch_editor_mode(&state, &wc, EditorMode::MarkdownRaw);
-            }
-        });
-    }
-    {
-        let state = state.clone();
-        let wc = w.clone();
-        w.md_split_btn.connect_toggled(move |btn| {
-            if !state.borrow().is_loading_note && btn.is_active() {
-                switch_editor_mode(&state, &wc, EditorMode::MarkdownSplit);
-            }
+        w.save_status.connect_clicked(move |_| {
+            flush_dirty_now(&state);
         });
     }
 
@@ -1753,6 +1599,26 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
         let bus = state.borrow().bus.clone();
         let hub_src = state.borrow().hub_source_id;
         bus.subscribe(move |ev| match ev {
+            SyncEvent::SaveStatus { note_id, status } => {
+                if state.borrow().selected_note_id == Some(*note_id) {
+                    show_save_status(&wc.save_status, status);
+                }
+                if let SaveStatus::Failed(_) = status {
+                    let retry = state.borrow().bus.clone();
+                    let id = *note_id;
+                    let toast = adw::Toast::builder()
+                        .title("Save failed. Your edits are still in memory.")
+                        .button_label("Retry")
+                        .build();
+                    toast.connect_button_clicked(move |_| {
+                        retry.flush(id);
+                    });
+                    wc.toast_overlay.add_toast(toast);
+                }
+                if matches!(status, SaveStatus::Saved) {
+                    refresh_notes_list(&state, &wc);
+                }
+            }
             SyncEvent::NoteContentUpdated {
                 note_id,
                 title,
@@ -1767,14 +1633,14 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                     }
                     let s_cb = state.clone();
                     let w_cb = wc.clone();
-                    load_rich_doc(
+                    crate::rich_codec::sync_rich_doc(
                         &wc.text_view,
                         doc,
                         Rc::new(move || schedule_debounced_save(&s_cb, &w_cb)),
                     );
+                    update_editor_stats(&wc.stats_label, &doc.to_plain_text());
                     state.borrow_mut().is_loading_note = false;
                 }
-                refresh_notes_list(&state, &wc);
             }
             SyncEvent::NoteStyleUpdated {
                 note_id,
@@ -1811,7 +1677,10 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
     {
         let state = state.clone();
         w.window.connect_close_request(move |win| {
-            flush_dirty_now(&state);
+            let bus = state.borrow().bus.clone();
+            if !bus.flush_all() {
+                return glib::Propagation::Stop;
+            }
             let (db, is_quitting) = {
                 let s = state.borrow();
                 (s.db.clone(), *s.is_quitting.borrow())
@@ -1830,6 +1699,81 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
             glib::Propagation::Proceed
         });
     }
+}
+
+fn local_path(
+    win: &adw::ApplicationWindow,
+    result: Result<gtk4::gio::File, glib::Error>,
+) -> Option<std::path::PathBuf> {
+    match result {
+        Ok(file) => file.path().or_else(|| {
+            show_operation_error(
+                win,
+                "Local file required",
+                "Choose a file on this computer.",
+            );
+            None
+        }),
+        Err(e)
+            if e.matches(gtk4::DialogError::Dismissed)
+                || e.matches(gtk4::DialogError::Cancelled) =>
+        {
+            None
+        }
+        Err(e) => {
+            show_operation_error(win, "File selection failed", &e.to_string());
+            None
+        }
+    }
+}
+
+fn export_file(
+    win: &adw::ApplicationWindow,
+    name: &str,
+    write: impl FnOnce(&std::path::Path) -> Result<(), String> + 'static,
+) {
+    let parent = win.clone();
+    let dialog = gtk4::FileDialog::builder()
+        .title("Export Notes")
+        .initial_name(name)
+        .build();
+    dialog.save(Some(win), None::<&gtk4::gio::Cancellable>, move |result| {
+        if let Some(path) = local_path(&parent, result)
+            && let Err(e) = write(&path)
+        {
+            show_operation_error(
+                &parent,
+                "Export failed",
+                &format!("{e}\nChoose a writable location and try again."),
+            );
+        }
+    });
+}
+
+fn read_import(path: &std::path::Path) -> Result<NewNote, String> {
+    use std::io::Read;
+    const MAX_BYTES: u64 = 10 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(MAX_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("Choose a file of 10 MiB or less.".into());
+    }
+    let raw = std::str::from_utf8(&bytes).map_err(|_| "Save the file as UTF-8 and try again.")?;
+    let (mut title, doc) = markdown_to_rich_doc(raw);
+    if title.is_empty() {
+        title = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Imported Note")
+            .into();
+    }
+    Ok(NewNote {
+        title,
+        doc,
+        ..Default::default()
+    })
 }
 
 fn create_and_select_note(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
@@ -1900,14 +1844,19 @@ fn load_note_into_editor(state: &Rc<RefCell<HubState>>, w: &HubWidgets, note_id:
         return;
     }
 
-    w.title_entry.set_text(&note.title);
-    let doc = RichDoc::from_json(&note.body_json)
-        .unwrap_or_else(|_| RichDoc::from_plain_text(&note.plain_text));
+    let draft = state.borrow().bus.draft(note_id);
+    let (title, doc, status) = draft.unwrap_or_else(|| {
+        let doc = RichDoc::from_json(&note.body_json)
+            .unwrap_or_else(|_| RichDoc::from_plain_text(&note.plain_text));
+        (note.title.clone(), doc, SaveStatus::Saved)
+    });
+    show_save_status(&w.save_status, &status);
+    w.title_entry.set_text(&title);
     state
         .borrow()
         .undo_stack
         .borrow_mut()
-        .reset_full(note.title.clone(), doc.clone(), note.style.clone());
+        .reset_full(title, doc.clone(), note.style.clone());
     state.borrow().undo_stack.borrow().notify();
     let s_cb = state.clone();
     let w_cb = w.clone();
@@ -1921,10 +1870,6 @@ fn load_note_into_editor(state: &Rc<RefCell<HubState>>, w: &HubWidgets, note_id:
     apply_note_style(note.id, &note.style, &w.editor_vbox, &w.text_view);
 
     w.pin_btn.set_active(note.is_pinned);
-    w.rich_mode_btn.set_active(true);
-    w.preview_scroll.set_visible(false);
-    w.text_view.remove_css_class("md-raw-editor");
-    state.borrow_mut().editor_mode = EditorMode::Rich;
     w.stats_label.set_visible(true);
     update_editor_stats(&w.stats_label, &doc.to_plain_text());
     w.title_entry.set_editable(!in_trash);
@@ -1937,77 +1882,6 @@ fn load_note_into_editor(state: &Rc<RefCell<HubState>>, w: &HubWidgets, note_id:
     state.borrow_mut().is_loading_note = false;
 }
 
-fn switch_editor_mode(
-    state: &Rc<RefCell<HubState>>,
-    w: &HubWidgets,
-    target_mode: EditorMode,
-) {
-    let (prev_mode, note_id) = {
-        let s = state.borrow();
-        (s.editor_mode, s.selected_note_id)
-    };
-    if prev_mode == target_mode || note_id.is_none() {
-        return;
-    }
-
-    let title = w.title_entry.text().to_string();
-    let buf = w.text_view.buffer();
-    let current_doc = if matches!(prev_mode, EditorMode::MarkdownRaw | EditorMode::MarkdownSplit) {
-        let raw = buf.text(&buf.start_iter(), &buf.end_iter(), false).to_string();
-        markdown_body_to_rich_doc(&raw)
-    } else {
-        extract_rich_doc(&buf)
-    };
-
-    state.borrow_mut().is_loading_note = true;
-    state.borrow_mut().editor_mode = target_mode;
-    match target_mode {
-        EditorMode::MarkdownRaw | EditorMode::MarkdownSplit => {
-            let md = rich_doc_to_markdown(&title, &current_doc);
-            let body_only = md
-                .strip_prefix(&format!("# {title}\n\n"))
-                .unwrap_or(&md)
-                .to_string();
-            let raw_doc = RichDoc::from_plain_text(&body_only);
-            let s_cb = state.clone();
-            let w_cb = w.clone();
-            load_rich_doc(
-                &w.text_view,
-                &raw_doc,
-                Rc::new(move || schedule_debounced_save(&s_cb, &w_cb)),
-            );
-            w.text_view.add_css_class("md-raw-editor");
-            apply_markdown_syntax_highlighting(&w.text_view.buffer());
-            w.text_view.set_editable(true);
-            if target_mode == EditorMode::MarkdownSplit {
-                load_rich_doc(&w.preview_view, &current_doc, Rc::new(|| {}));
-                w.preview_scroll.set_visible(true);
-                let width = w.editor_split_paned.width();
-                if width > 200 {
-                    w.editor_split_paned.set_position(width / 2);
-                }
-            } else {
-                w.preview_scroll.set_visible(false);
-            }
-        }
-        EditorMode::Rich => {
-            w.text_view.remove_css_class("md-raw-editor");
-            w.preview_scroll.set_visible(false);
-            let s_cb = state.clone();
-            let w_cb = w.clone();
-            load_rich_doc(
-                &w.text_view,
-                &current_doc,
-                Rc::new(move || schedule_debounced_save(&s_cb, &w_cb)),
-            );
-            w.text_view.set_editable(true);
-        }
-    }
-    update_editor_stats(&w.stats_label, &current_doc.to_plain_text());
-    w.find_bar.refresh();
-    state.borrow_mut().is_loading_note = false;
-}
-
 fn update_editor_stats(lbl: &gtk4::Label, plain_text: &str) {
     let words = plain_text.split_whitespace().count();
     let chars = plain_text.chars().count();
@@ -2016,9 +1890,9 @@ fn update_editor_stats(lbl: &gtk4::Label, plain_text: &str) {
 }
 
 fn schedule_debounced_save(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
-    let (is_loading, note_id, mode) = {
+    let (is_loading, note_id) = {
         let s = state.borrow();
-        (s.is_loading_note, s.selected_note_id, s.editor_mode)
+        (s.is_loading_note, s.selected_note_id)
     };
     if is_loading {
         return;
@@ -2029,197 +1903,172 @@ fn schedule_debounced_save(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
 
     let title = w.title_entry.text().to_string();
     let buf = w.text_view.buffer();
-    let doc = if matches!(mode, EditorMode::MarkdownRaw | EditorMode::MarkdownSplit) {
-        let raw = buf.text(&buf.start_iter(), &buf.end_iter(), false).to_string();
-        apply_markdown_syntax_highlighting(&buf);
-        let parsed = markdown_body_to_rich_doc(&raw);
-        if mode == EditorMode::MarkdownSplit {
-            load_rich_doc(&w.preview_view, &parsed, Rc::new(|| {}));
-        }
-        parsed
-    } else {
-        extract_rich_doc(&buf)
-    };
+    let doc = extract_rich_doc(&buf);
     update_editor_stats(&w.stats_label, &doc.to_plain_text());
 
     let cursor_offset = cursor_char_offset(&buf);
     let (bus, src, undo_rc) = {
-        let mut s = state.borrow_mut();
+        let s = state.borrow();
         let style = s.selected_note_style.clone();
         s.undo_stack
             .borrow_mut()
             .push_full(title.clone(), doc.clone(), style, cursor_offset);
-        s.dirty_note = Some((note_id, title.clone(), doc.clone()));
-        let src = s.hub_source_id;
-        if let Some(deb_src) = s.debounce_source.take() {
-            deb_src.remove();
-        }
-        (s.bus.clone(), src, s.undo_stack.clone())
+        (s.bus.clone(), s.hub_source_id, s.undo_stack.clone())
     };
     undo_rc.borrow().notify();
-    bus.publish(SyncEvent::NoteContentUpdated {
-        note_id,
-        title,
-        doc,
-        source_id: src,
-    });
-
-    let state_clone = state.clone();
-    let w_clone = w.clone();
-    let source_id = glib::timeout_add_local_once(Duration::from_millis(400), move || {
-        state_clone.borrow_mut().debounce_source = None;
-        let payload = state_clone.borrow_mut().dirty_note.take();
-        if let Some((id, title, doc)) = payload {
-            let db = state_clone.borrow().db.clone();
-            let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(1);
-            std::thread::spawn(move || {
-                let _ = db.update_note_content(id, title, doc);
-                let _ = done_tx.send(());
-            });
-            let s_ui = state_clone.clone();
-            let w_ui = w_clone.clone();
-            glib::timeout_add_local(Duration::from_millis(20), move || {
-                match done_rx.try_recv() {
-                    Ok(()) => {
-                        refresh_notes_list(&s_ui, &w_ui);
-                        glib::ControlFlow::Break
-                    }
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        glib::ControlFlow::Break
-                    }
-                    Err(std::sync::mpsc::TryRecvError::Empty) => {
-                        glib::ControlFlow::Continue
-                    }
-                }
-            });
-        }
-    });
-    state.borrow_mut().debounce_source = Some(source_id);
+    bus.edit(note_id, title, doc, src);
 }
 
-fn flush_dirty_now(state: &Rc<RefCell<HubState>>) {
-    let (db, payload) = {
-        let mut s = state.borrow_mut();
-        if let Some(src) = s.debounce_source.take() {
-            src.remove();
-        }
-        (s.db.clone(), s.dirty_note.take())
+fn flush_dirty_now(state: &Rc<RefCell<HubState>>) -> bool {
+    let (bus, selected) = {
+        let s = state.borrow();
+        (s.bus.clone(), s.selected_note_id)
     };
-    if let Some((id, title, doc)) = payload {
-        let _ = db.update_note_content(id, title, doc);
+    selected.is_none_or(|id| bus.flush(id))
+}
+
+fn restore_hooks(
+    state: &Rc<RefCell<HubState>>,
+    w: &HubWidgets,
+    completed: Rc<dyn Fn()>,
+) -> crate::history_ui::RestoreHooks {
+    let s = state.borrow();
+    let bus = s.bus.clone();
+    let stickies = s.sticky_mgr.clone();
+    let state = state.clone();
+    let widgets = w.clone();
+    crate::history_ui::RestoreHooks {
+        parent: w.window.clone().upcast(),
+        prepare: Rc::new(move || {
+            if !bus.flush_all() || !stickies.close_all() {
+                return false;
+            }
+            clear_note_rows(&state, &widgets);
+            state.borrow_mut().restore_epoch += 1;
+            refresh_notes_list(&state, &widgets);
+            clear_editor_to_empty(&state, &widgets);
+            true
+        }),
+        completed,
     }
 }
 
 fn refresh_notes_list(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
-    state.borrow_mut().is_refreshing_list = true;
-    while let Some(child) = w.notes_list.first_child() {
-        w.notes_list.remove(&child);
-    }
-
-    let (db, filter, selected_id, unlocked_notes, unlocked_folders) = {
-        let s = state.borrow();
+    let (db, filter, notes, folders, generation) = {
+        let mut s = state.borrow_mut();
+        s.list_generation += 1;
         (
             s.db.clone(),
             s.filter,
-            s.selected_note_id,
-            s.unlocked_notes.clone(),
-            s.unlocked_folders.clone(),
+            s.unlocked_notes.iter().copied().collect(),
+            s.unlocked_folders.iter().copied().collect(),
+            s.list_generation,
         )
     };
-    let locked_folder_ids: HashSet<i64> = list_all_folders(&db)
-        .into_iter()
-        .filter(|f| f.is_locked && !unlocked_folders.contains(&f.id))
-        .map(|f| f.id)
-        .collect();
-    let mut note_folder_map: HashMap<i64, (bool, Option<i64>)> = db
-        .list_notes(NoteFilter::All)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|n| (n.id, (n.is_locked, n.folder_id)))
-        .collect();
-    if matches!(filter, NoteFilter::Trash) {
-        for n in db.list_notes(NoteFilter::Trash).unwrap_or_default() {
-            note_folder_map.insert(n.id, (n.is_locked, n.folder_id));
-        }
-    }
     let query = w.search_entry.text().to_string();
-
-    let items: Vec<NoteRowItem> = if !query.trim().is_empty() {
-        let unlocked_notes_vec: Vec<i64> = unlocked_notes.iter().copied().collect();
-        let unlocked_folders_vec: Vec<i64> = unlocked_folders.iter().copied().collect();
-        db.search_notes_for_session(
-            &query,
-            matches!(filter, NoteFilter::Trash),
-            unlocked_notes_vec,
-            unlocked_folders_vec,
-            100,
-        )
-            .unwrap_or_default()
-            .into_iter()
-            .map(|h| {
-                let (nl, fid) = note_folder_map.get(&h.note_id).copied().unwrap_or((false, None));
-                let eff_locked = (nl && !unlocked_notes.contains(&h.note_id))
-                    || fid.is_some_and(|f| locked_folder_ids.contains(&f));
-                NoteRowItem {
-                    id: h.note_id,
-                    title: if eff_locked { "Private Note".into() } else { h.title },
-                    preview: if eff_locked {
-                        "🔒 Locked — authenticate to view".into()
-                    } else {
-                        h.snippet
-                    },
-                    updated_at: h.updated_at,
-                    is_pinned: h.is_pinned,
-                    is_locked_effective: eff_locked,
-                    is_trashed: matches!(filter, NoteFilter::Trash),
-                    bg_color: h.bg_color,
-                }
-            })
-            .collect()
-    } else {
-        db.list_notes(filter)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|n: Note| {
-                let eff_locked = (n.is_locked && !unlocked_notes.contains(&n.id))
-                    || n.folder_id.is_some_and(|f| locked_folder_ids.contains(&f));
-                NoteRowItem {
-                    id: n.id,
-                    title: if eff_locked { "Private Note".into() } else { n.title },
-                    preview: if eff_locked {
-                        "🔒 Locked — authenticate to view".into()
-                    } else {
-                        n.plain_text.lines().next().unwrap_or("").to_string()
-                    },
-                    updated_at: n.updated_at,
-                    is_pinned: n.is_pinned,
-                    is_locked_effective: eff_locked,
-                    is_trashed: n.is_trashed,
-                    bg_color: n.style.bg_color,
-                }
-            })
-            .collect()
-    };
-
-    if matches!(filter, NoteFilter::Trash) && query.trim().is_empty() {
-        for tf in db.list_trashed_folders().unwrap_or_default() {
-            let row = build_trashed_folder_row(state, w, &tf);
-            w.notes_list.append(&row);
+    let state = state.clone();
+    let w = w.clone();
+    glib::spawn_future_local(async move {
+        if state.borrow().list_generation != generation {
+            return;
         }
-    }
-
-    let mut found_selected = false;
-    for item in items {
-        let row = build_note_card_row(state, w, &item);
-        w.notes_list.append(&row);
-        if selected_id == Some(item.id) {
-            w.notes_list.select_row(Some(&row));
-            found_selected = true;
+        let result = gtk4::gio::spawn_blocking(move || {
+            let items = db.note_summaries(filter, query.clone(), notes, folders)?;
+            let trash_folders = if filter == NoteFilter::Trash && query.trim().is_empty() {
+                db.list_trashed_folders()?
+            } else {
+                Vec::new()
+            };
+            Ok::<_, notes_db::DbError>((items, trash_folders))
+        })
+        .await;
+        // A later search, lock, restore, or navigation supersedes this result.
+        if state.borrow().list_generation != generation {
+            return;
         }
-    }
+        match result {
+            Ok(Ok((items, folders))) => apply_note_rows(&state, &w, items, folders),
+            _ => {
+                clear_note_rows(&state, &w);
+                w.toast_overlay
+                    .add_toast(adw::Toast::new("Could not load notes. Try again."));
+            }
+        }
+    });
+}
+
+fn clear_note_rows(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
+    state.borrow_mut().is_refreshing_list = true;
+    state.borrow_mut().cards.clear();
+    w.notes_list.remove_all();
     state.borrow_mut().is_refreshing_list = false;
+}
 
-    if selected_id.is_some() && !found_selected {
+fn apply_note_rows(
+    state: &Rc<RefCell<HubState>>,
+    w: &HubWidgets,
+    items: Vec<NoteRowItem>,
+    folders: Vec<notes_core::Folder>,
+) {
+    let (selected, mut previous) = {
+        let mut s = state.borrow_mut();
+        s.is_refreshing_list = true;
+        (s.selected_note_id, std::mem::take(&mut s.cards))
+    };
+    let list = &w.notes_list;
+    // Folder rows are only present in Trash and have no numeric note ID.
+    while let Some(row) = list.row_at_index(0) {
+        if row.widget_name().parse::<i64>().is_ok() {
+            break;
+        }
+        list.remove(&row);
+    }
+    for (i, folder) in folders.iter().enumerate() {
+        list.insert(&build_trashed_folder_row(state, w, folder), i as i32);
+    }
+    let visible: HashSet<_> = items.iter().map(|item| item.id).collect();
+    previous.retain(|id, (_, row)| {
+        if visible.contains(id) {
+            return true;
+        }
+        list.remove(row);
+        false
+    });
+    let mut cards = HashMap::with_capacity(items.len());
+    for (i, mut item) in items.into_iter().enumerate() {
+        if item.is_locked_effective {
+            item.title = "Private Note".into();
+            item.preview = "🔒 Locked — authenticate to view".into();
+        }
+        let row = match previous.remove(&item.id) {
+            Some((old, row)) if old == item => row,
+            other => {
+                if let Some((_, old)) = other {
+                    list.remove(&old);
+                }
+                build_note_card_row(state, w, &item)
+            }
+        };
+        let index = (folders.len() + i) as i32;
+        if row.index() != index {
+            if row.parent().is_some() {
+                list.remove(&row);
+            }
+            list.insert(&row, index);
+        }
+        if selected == Some(item.id) && !row.is_selected() {
+            list.select_row(Some(&row));
+        }
+        cards.insert(item.id, (item, row));
+    }
+    debug_assert!(previous.is_empty());
+    let missing = selected.is_some_and(|id| !cards.contains_key(&id));
+    {
+        let mut s = state.borrow_mut();
+        s.cards = cards;
+        s.is_refreshing_list = false;
+    }
+    if missing {
         clear_editor_to_empty(state, w);
     }
 }
@@ -2233,7 +2082,6 @@ fn set_editor_header_for_state(w: &HubWidgets, has_note: bool, in_trash: bool) {
     w.add_tag_btn.set_visible(show_note_actions);
     w.appearance_btn.set_visible(show_note_actions);
     w.popout_btn.set_visible(show_note_actions);
-    w.mode_pill.set_visible(false);
     w.trash_btn.set_visible(show_note_actions);
     w.restore_btn.set_visible(has_note && in_trash);
     w.delete_perm_btn.set_visible(has_note && in_trash);
@@ -2282,7 +2130,9 @@ fn switch_section_filter(state: &Rc<RefCell<HubState>>, w: &HubWidgets, filter: 
         }
         refresh_folders(state, w);
     }
-    w.empty_trash_btn.set_visible(matches!(filter, NoteFilter::Trash));
+    clear_note_rows(state, w);
+    w.empty_trash_btn
+        .set_visible(matches!(filter, NoteFilter::Trash));
     refresh_notes_list(state, w);
     w.notes_list.unselect_all();
     clear_editor_to_empty(state, w);
@@ -2410,7 +2260,9 @@ fn build_note_card_row(
                     return;
                 }
                 let db = state_r.borrow().db.clone();
-                if db.set_note_trashed(nid, false).is_ok() {
+                if let Err(e) = db.set_note_trashed(nid, false) {
+                    show_operation_error(&w_r.window, "Restore failed", &e.to_string());
+                } else {
                     if state_r.borrow().selected_note_id == Some(nid) {
                         clear_editor_to_empty(&state_r, &w_r);
                     }
@@ -2459,12 +2311,19 @@ fn build_note_card_row(
                     let s = st_c.borrow();
                     (s.db.clone(), s.bus.clone())
                 };
-                if is_perm {
-                    let _ = db.delete_note_permanently(nid);
-                } else {
-                    let _ = db.set_note_trashed(nid, true);
-                    bus.publish(SyncEvent::NoteTrashed { note_id: nid });
+                if !bus.flush(nid) {
+                    return;
                 }
+                let result = if is_perm {
+                    db.delete_note_permanently(nid)
+                } else {
+                    db.set_note_trashed(nid, true)
+                };
+                if let Err(e) = result {
+                    show_operation_error(&w_c.window, "Delete failed", &e.to_string());
+                    return;
+                }
+                bus.publish(SyncEvent::NoteTrashed { note_id: nid });
                 if st_c.borrow().selected_note_id == Some(nid) {
                     clear_editor_to_empty(&st_c, &w_c);
                 }
@@ -2549,7 +2408,9 @@ fn build_trashed_folder_row(
                 .any(|n| n.folder_id == Some(fid) && n.is_locked);
             fn perform_restore(st: Rc<RefCell<HubState>>, w_in: HubWidgets, fid: i64) {
                 let db = st.borrow().db.clone();
-                if db.set_folder_trashed(fid, false).is_ok() {
+                if let Err(e) = db.set_folder_trashed(fid, false) {
+                    show_operation_error(&w_in.window, "Restore failed", &e.to_string());
+                } else {
                     refresh_folders(&st, &w_in);
                     refresh_tags(&st, &w_in);
                     refresh_notes_list(&st, &w_in);
@@ -2684,15 +2545,25 @@ fn refresh_folders(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
             lock_folder_btn.connect_clicked(move |_| {
                 if !currently_locked {
                     let db = state_f.borrow().db.clone();
-                    let _ = db.set_folder_locked(fid, true);
+                    let bus = state_f.borrow().bus.clone();
+                    if !bus.flush_all() || db.set_folder_locked(fid, true).is_err() {
+                        show_operation_error(
+                            &w_f.window,
+                            "Could not lock folder",
+                            "Check storage and retry saving.",
+                        );
+                        return;
+                    }
                     state_f.borrow_mut().unlocked_folders.remove(&fid);
+                    clear_note_rows(&state_f, &w_f);
                     if let Ok(notes) = db.list_notes(NoteFilter::Folder(fid)) {
                         let bus = state_f.borrow().bus.clone();
                         for n in notes {
                             bus.publish(SyncEvent::NoteLocked { note_id: n.id });
                         }
                     }
-                    if let Some(sel) = state_f.borrow().selected_note_id {
+                    let selected = state_f.borrow().selected_note_id;
+                    if let Some(sel) = selected {
                         load_note_into_editor(&state_f, &w_f, sel);
                     }
                     refresh_folders(&state_f, &w_f);
@@ -2740,34 +2611,49 @@ fn refresh_folders(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                     (is_locked || any_locked_note, ids)
                 };
 
-                let perform_trash_folder = move |state_x: Rc<RefCell<HubState>>, w_x: HubWidgets| {
-                    let (db, bus, was_viewing_deleted, current_sel) = {
-                        let mut s = state_x.borrow_mut();
-                        s.unlocked_folders.remove(&fid);
-                        let viewing = matches!(s.filter, NoteFilter::Folder(id) if id == fid);
-                        (s.db.clone(), s.bus.clone(), viewing, s.selected_note_id)
-                    };
-                    if db.set_folder_trashed(fid, true).is_ok() {
-                        for nid in &folder_note_ids {
-                            state_x.borrow_mut().unlocked_notes.remove(nid);
-                            bus.publish(SyncEvent::NoteTrashed { note_id: *nid });
+                let perform_trash_folder =
+                    move |state_x: Rc<RefCell<HubState>>, w_x: HubWidgets| {
+                        let (db, bus, was_viewing_deleted, current_sel) = {
+                            let s = state_x.borrow();
+                            let viewing = matches!(s.filter, NoteFilter::Folder(id) if id == fid);
+                            (s.db.clone(), s.bus.clone(), viewing, s.selected_note_id)
+                        };
+                        if !bus.flush_all() {
+                            show_operation_error(
+                                &w_x.window,
+                                "Could not move folder to Trash",
+                                "Retry saving pending edits first.",
+                            );
+                            return;
                         }
-                        if current_sel.is_some_and(|sel| folder_note_ids.contains(&sel)) {
-                            clear_editor_to_empty(&state_x, &w_x);
-                        }
-                        refresh_folders(&state_x, &w_x);
-                        refresh_tags(&state_x, &w_x);
-                        if was_viewing_deleted {
-                            if let Some(first) = w_x.sidebar_list.row_at_index(0) {
-                                w_x.sidebar_list.select_row(Some(&first));
-                            } else {
-                                switch_section_filter(&state_x, &w_x, NoteFilter::All);
-                            }
+                        if let Err(e) = db.set_folder_trashed(fid, true) {
+                            show_operation_error(
+                                &w_x.window,
+                                "Could not move folder to Trash",
+                                &e.to_string(),
+                            );
                         } else {
-                            refresh_notes_list(&state_x, &w_x);
+                            state_x.borrow_mut().unlocked_folders.remove(&fid);
+                            for nid in &folder_note_ids {
+                                state_x.borrow_mut().unlocked_notes.remove(nid);
+                                bus.publish(SyncEvent::NoteTrashed { note_id: *nid });
+                            }
+                            if current_sel.is_some_and(|sel| folder_note_ids.contains(&sel)) {
+                                clear_editor_to_empty(&state_x, &w_x);
+                            }
+                            refresh_folders(&state_x, &w_x);
+                            refresh_tags(&state_x, &w_x);
+                            if was_viewing_deleted {
+                                if let Some(first) = w_x.sidebar_list.row_at_index(0) {
+                                    w_x.sidebar_list.select_row(Some(&first));
+                                } else {
+                                    switch_section_filter(&state_x, &w_x, NoteFilter::All);
+                                }
+                            } else {
+                                refresh_notes_list(&state_x, &w_x);
+                            }
                         }
-                    }
-                };
+                    };
 
                 show_delete_folder_dialog(&win, &fname, has_protected, move || {
                     if has_protected {
@@ -2895,4 +2781,141 @@ fn is_selected_note_locked(state: &Rc<RefCell<HubState>>) -> bool {
     is_selected_note_locked_ref(&state.borrow())
 }
 
+#[test]
+fn import_rejects_non_utf8_and_oversized_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("example.md");
+    std::fs::write(&path, [0xff]).unwrap();
+    assert!(read_import(&path).unwrap_err().contains("UTF-8"));
+    std::fs::File::create(&path)
+        .unwrap()
+        .set_len(10 * 1024 * 1024 + 1)
+        .unwrap();
+    assert!(read_import(&path).unwrap_err().contains("10 MiB"));
+    std::fs::write(&path, "# My title\n\nHello").unwrap();
+    assert_eq!(read_import(&path).unwrap().title, "My title");
+}
 
+#[test]
+#[ignore = "Run separately with a GTK display (e.g. GDK_BACKEND=broadway)"]
+fn hub_lock_sync_and_restore() {
+    use std::time::{Duration, Instant};
+    fn find_button(widget: &gtk4::Widget, tooltip: &str) -> Option<gtk4::Button> {
+        if widget.tooltip_text().as_deref() == Some(tooltip) {
+            return widget.clone().downcast().ok();
+        }
+        let mut child = widget.first_child();
+        while let Some(w) = child {
+            if let Some(btn) = find_button(&w, tooltip) {
+                return Some(btn);
+            }
+            child = w.next_sibling();
+        }
+        None
+    }
+
+    adw::init().unwrap();
+    let app = adw::Application::builder()
+        .application_id("io.github.quicknotes.RegressionTest")
+        .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(None::<&gtk4::gio::Cancellable>).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let actor =
+        notes_db::DbActor::spawn(dir.path().join("notes.db"), dir.path().join("backups")).unwrap();
+    let db = actor.handle();
+    let fid = db.create_folder("Projects", None).unwrap().id;
+    for i in 0..250 {
+        db.create_note(NewNote {
+            title: format!("Background note {i}"),
+            doc: RichDoc::from_plain_text(&"x".repeat(4096)),
+            ..Default::default()
+        })
+        .unwrap();
+    }
+    let id = db
+        .create_note(NewNote {
+            title: "original".into(),
+            folder_id: Some(fid),
+            doc: RichDoc::from_plain_text("a界bcd"),
+            ..Default::default()
+        })
+        .unwrap()
+        .id;
+    let backup = db
+        .backup_interval_now(BackupPolicy::default())
+        .unwrap()
+        .unwrap();
+    let bus = SyncBus::new(db.clone());
+    let stickies = StickyManager::new();
+    let (state, w) = build_hub_widgets(
+        &app,
+        db.clone(),
+        bus.clone(),
+        stickies.clone(),
+        "io.github.quicknotes.RegressionTest",
+        Rc::new(RefCell::new(HotkeyStatus::PendingConsent)),
+        Rc::new(RefCell::new(false)),
+    );
+    let context = glib::MainContext::default();
+    let until = Instant::now() + Duration::from_secs(5);
+    while w.notes_list.row_at_index(0).is_none() {
+        assert!(Instant::now() < until);
+        context.iteration(false);
+    }
+    assert_eq!(state.borrow().cards.len(), 251);
+    let row = w.notes_list.row_at_index(0).unwrap();
+    assert!(state.borrow().selected_note_id.is_none());
+    w.notes_list.select_row(Some(&row));
+    assert_eq!(state.borrow().selected_note_id, Some(id));
+    refresh_notes_list(&state, &w);
+    context.block_on(glib::timeout_future(Duration::from_millis(100)));
+    assert_eq!(w.notes_list.selected_row(), Some(row.clone()));
+    w.search_entry.set_text("Background");
+    refresh_notes_list(&state, &w);
+    w.search_entry.set_text("original");
+    refresh_notes_list(&state, &w);
+    let until = Instant::now() + Duration::from_secs(5);
+    while state.borrow().cards.len() != 1 {
+        assert!(Instant::now() < until);
+        context.iteration(false);
+    }
+    assert_eq!(
+        w.notes_list.selected_row().unwrap().widget_name(),
+        id.to_string()
+    );
+    w.search_entry.set_text("");
+    refresh_notes_list(&state, &w);
+    let buf = w.text_view.buffer();
+    buf.select_range(&buf.iter_at_offset(4), &buf.iter_at_offset(1));
+    bus.edit(id, "remote".into(), RichDoc::from_plain_text("a界b"), 999);
+    assert_eq!(cursor_char_offset(&buf), 3);
+    assert_eq!(buf.iter_at_mark(&buf.selection_bound()).offset(), 1);
+    assert!(bus.flush(id));
+    let lock = find_button(
+        w.folders_list.upcast_ref(),
+        "Lock Folder with System Password",
+    )
+    .unwrap();
+    lock.emit_clicked();
+    assert_eq!(
+        w.editor_stack.visible_child_name().as_deref(),
+        Some("locked")
+    );
+    assert!(db.list_folders().unwrap()[0].is_locked);
+    db.set_folder_locked(fid, false).unwrap();
+    load_note_into_editor(&state, &w, id);
+    w.title_entry.set_text("before popout");
+    w.popout_btn.emit_clicked();
+    assert!(db.get_note(id).unwrap().unwrap().is_sticky_open);
+    w.title_entry.set_text("pending");
+    let hooks = restore_hooks(&state, &w, Rc::new(|| {}));
+    assert!(hooks.run(|| db.restore_from_backup(backup)));
+    context.block_on(glib::timeout_future(Duration::from_millis(550)));
+    assert_eq!(db.get_note(id).unwrap().unwrap().title, "original");
+    assert!(state.borrow().selected_note_id.is_none());
+    assert_eq!(
+        w.editor_stack.visible_child_name().as_deref(),
+        Some("empty")
+    );
+}

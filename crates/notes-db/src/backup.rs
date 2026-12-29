@@ -380,10 +380,13 @@ pub fn rollback_database_files_from_safety_dir(
         .and_then(|n| n.to_str())
         .unwrap_or("notes.db");
 
+    if !safety_dir.join(db_name).is_file() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "Missing archived database").into());
+    }
     for suffix in ["", "-wal", "-shm", "-journal", ".restore.partial"] {
         let live = data_dir.join(format!("{db_name}{suffix}"));
         if live.exists() {
-            let _ = fs::remove_file(&live);
+            fs::remove_file(&live)?;
         }
     }
 
@@ -392,6 +395,33 @@ pub fn rollback_database_files_from_safety_dir(
         if archived.exists() {
             let live = data_dir.join(format!("{db_name}{suffix}"));
             fs::rename(&archived, &live)?;
+        }
+    }
+    Ok(())
+}
+
+// Until every rename succeeds there is no replacement database to remove.
+// Undo only completed moves, leaving the rest of the live files untouched.
+fn archive_files(
+    data: &Path,
+    safety: &Path,
+    name: &str,
+    mut move_file: impl FnMut(&Path, &Path) -> io::Result<()>,
+) -> Result<(), DbError> {
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let src = data.join(format!("{name}{suffix}"));
+        let dst = safety.join(format!("{name}{suffix}"));
+        match move_file(&src, &dst) {
+            Ok(()) => moved.push((src, dst)),
+            Err(e) if !suffix.is_empty() && e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                for (original, archived) in moved.into_iter().rev() {
+                    fs::rename(archived, original)
+                        .map_err(|err| DbError::RollbackFailed(safety.into(), err.to_string()))?;
+                }
+                return Err(e.into());
+            }
         }
     }
     Ok(())
@@ -418,16 +448,9 @@ pub fn replace_database_files_wal_safe(
         .and_then(|n| n.to_str())
         .unwrap_or("notes.db");
 
-    for suffix in ["", "-wal", "-shm", "-journal"] {
-        let src = data_dir.join(format!("{db_name}{suffix}"));
-        if src.exists() {
-            let dst = safety_dir.join(format!("{db_name}{suffix}"));
-            if let Err(err) = fs::rename(&src, &dst) {
-                let _ = rollback_database_files_from_safety_dir(db_path, &safety_dir);
-                return Err(err.into());
-            }
-        }
-    }
+    archive_files(data_dir, &safety_dir, db_name, |src, dst| {
+        fs::rename(src, dst)
+    })?;
 
     let tmp_target = data_dir.join(format!("{db_name}.restore.partial"));
     let copy_res: Result<(), DbError> = (|| {
@@ -439,9 +462,38 @@ pub fn replace_database_files_wal_safe(
     })();
     if let Err(err) = copy_res {
         let _ = fs::remove_file(&tmp_target);
-        let _ = rollback_database_files_from_safety_dir(db_path, &safety_dir);
+        rollback_database_files_from_safety_dir(db_path, &safety_dir)
+            .map_err(|e| DbError::RollbackFailed(safety_dir, e.to_string()))?;
         return Err(err);
     }
 
     Ok(safety_dir)
+}
+
+#[test]
+fn archive_failure_preserves_every_original_file() {
+    for fail_at in 0..4 {
+        let data = tempfile::tempdir().unwrap();
+        let safety = tempfile::tempdir_in(data.path()).unwrap();
+        let files = [
+            "notes.db",
+            "notes.db-wal",
+            "notes.db-shm",
+            "notes.db-journal",
+        ];
+        for file in files {
+            fs::write(data.path().join(file), file).unwrap();
+        }
+        let result = archive_files(data.path(), safety.path(), "notes.db", |src, dst| {
+            if src.ends_with(files[fail_at]) {
+                Err(io::Error::other("simulated rename failure"))
+            } else {
+                fs::rename(src, dst)
+            }
+        });
+        assert!(result.is_err());
+        for file in files {
+            assert_eq!(fs::read_to_string(data.path().join(file)).unwrap(), file);
+        }
+    }
 }

@@ -83,6 +83,8 @@ fn crud_folders_tags_and_permissions() {
     assert_eq!(handle.list_tags().unwrap()[0].note_count, 1);
 
     // Permanent delete & tag cleanup
+    assert!(handle.delete_note_permanently(note.id).is_err());
+    handle.set_note_trashed(note.id, true).unwrap();
     handle.delete_note_permanently(note.id).unwrap();
     assert!(handle.get_note(note.id).unwrap().is_none());
     assert_eq!(handle.list_tags().unwrap()[0].note_count, 0);
@@ -327,4 +329,207 @@ fn private_notes_and_folders_lock_mask_search_and_block_stickies() {
     handle.set_folder_locked(secret_folder.id, false).unwrap();
     let hits2 = handle.search_notes("Account", false, 10).unwrap();
     assert_eq!(hits2[0].title, "Bank Info");
+}
+
+#[test]
+fn trash_search_filters_before_limit_and_delete_rechecks_state() {
+    let (_dir, actor) = spawn_test_actor();
+    let db = actor.handle();
+    let make = || {
+        db.create_note(NewNote {
+            title: "needle".into(),
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    let trashed = make();
+    db.set_note_trashed(trashed.id, true).unwrap();
+    let active = make();
+    assert_eq!(
+        db.search_notes("needle", true, 1).unwrap()[0].note_id,
+        trashed.id
+    );
+    assert_eq!(
+        db.search_notes("needle", false, 1).unwrap()[0].note_id,
+        active.id
+    );
+    db.set_note_trashed(trashed.id, false).unwrap();
+    assert!(db.search_notes("needle", true, 10).unwrap().is_empty());
+    assert!(db.delete_note_permanently(trashed.id).is_err());
+    assert!(db.get_note(trashed.id).unwrap().is_some());
+}
+
+#[test]
+fn rejected_save_rolls_back_revision_and_retry_commits_both() {
+    use notes_db::repo;
+    let dir = TempDir::new().unwrap();
+    let db = notes_db::open_configured_connection(&dir.path().join("notes.db")).unwrap();
+    let note = repo::create_note(&db, &NewNote::default()).unwrap();
+    let save =
+        |title| repo::update_note_content(&db, note.id, title, &RichDoc::from_plain_text(title));
+    save("original").unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject BEFORE UPDATE ON notes
+        BEGIN SELECT RAISE(ABORT, 'test failure'); END;",
+    )
+    .unwrap();
+    assert!(save("changed").is_err());
+    let check = |expected: &str| {
+        assert_eq!(
+            repo::get_note(&db, note.id).unwrap().unwrap().title,
+            expected
+        );
+        assert_eq!(
+            repo::list_note_revisions(&db, note.id).unwrap()[0].title,
+            expected
+        );
+    };
+    check("original");
+    db.execute_batch("DROP TRIGGER reject").unwrap();
+    save("changed").unwrap();
+    check("changed");
+}
+
+#[test]
+fn folder_trash_tracks_origin_and_rolls_back_partial_failure() {
+    use notes_db::repo;
+    let dir = TempDir::new().unwrap();
+    let db = notes_db::open_configured_connection(&dir.path().join("notes.db")).unwrap();
+    let folder = repo::create_folder(&db, "Mixed", None).unwrap().id;
+    let make = || {
+        repo::create_note(
+            &db,
+            &NewNote {
+                folder_id: Some(folder),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .id
+    };
+    let active = make();
+    let individual = make();
+    repo::set_note_trashed(&db, individual, true).unwrap();
+    let trash = |flag| repo::set_folder_trashed(&db, folder, flag);
+    let reject = || {
+        db.execute_batch(
+            "CREATE TRIGGER reject BEFORE UPDATE ON notes
+        BEGIN SELECT RAISE(ABORT, 'test failure'); END;",
+        )
+        .unwrap()
+    };
+    let allow = || db.execute_batch("DROP TRIGGER reject").unwrap();
+    reject();
+    assert!(trash(true).is_err());
+    assert_eq!(repo::list_folders(&db).unwrap().len(), 1);
+    allow();
+    trash(true).unwrap();
+    reject();
+    assert!(trash(false).is_err());
+    assert_eq!(repo::list_trashed_folders(&db).unwrap().len(), 1);
+    allow();
+    trash(false).unwrap();
+    assert!(!repo::get_note(&db, active).unwrap().unwrap().is_trashed);
+    assert!(repo::get_note(&db, individual).unwrap().unwrap().is_trashed);
+}
+
+#[test]
+fn list_summaries_match_filters_limit_preview_and_mask_locks() {
+    let (_dir, actor) = spawn_test_actor();
+    let db = actor.handle();
+    let fid = db.create_folder("Projects", None).unwrap().id;
+    let note = db
+        .create_note(NewNote {
+            folder_id: Some(fid),
+            title: "needle".into(),
+            doc: RichDoc {
+                version: 1,
+                blocks: vec![Block::checklist("界".repeat(500), false)],
+            },
+            is_pinned: true,
+            ..Default::default()
+        })
+        .unwrap();
+    db.create_note(NewNote {
+        doc: RichDoc::from_plain_text("checklist"),
+        ..Default::default()
+    })
+    .unwrap();
+    for filter in [
+        NoteFilter::Pinned,
+        NoteFilter::Checklists,
+        NoteFilter::Folder(fid),
+    ] {
+        let rows = db
+            .note_summaries(filter, String::new(), vec![], vec![])
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, note.id);
+        assert_eq!(rows[0].preview.chars().count(), 240);
+    }
+    db.set_folder_locked(fid, true).unwrap();
+    let rows = db
+        .note_summaries(NoteFilter::Pinned, String::new(), vec![], vec![])
+        .unwrap();
+    assert!(rows[0].is_locked_effective && rows[0].title.is_empty() && rows[0].preview.is_empty());
+    let search = |folders| {
+        db.note_summaries(NoteFilter::All, "needle".into(), vec![], folders)
+            .unwrap()
+    };
+    assert!(search(vec![]).is_empty());
+    assert_eq!(search(vec![fid])[0].id, note.id);
+    db.set_note_locked(note.id, true).unwrap();
+    assert!(search(vec![fid]).is_empty());
+}
+
+#[test]
+fn v4_migration_preserves_unknown_trash_origin() {
+    use notes_db::{migrations::migrations, repo};
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("old.db");
+    let mut v4 = rusqlite::Connection::open(&path).unwrap();
+    migrations().to_version(&mut v4, 4).unwrap();
+    let folder = repo::create_folder(&v4, "Legacy", None).unwrap();
+    let note = repo::create_note(
+        &v4,
+        &NewNote {
+            title: "Legacy note".into(),
+            folder_id: Some(folder.id),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    v4.execute_batch("UPDATE folders SET is_trashed=1; UPDATE notes SET is_trashed=1;")
+        .unwrap();
+    drop(v4);
+    let db = notes_db::open_configured_connection(&path).unwrap();
+    repo::set_folder_trashed(&db, folder.id, false).unwrap();
+    let migrated = repo::get_note(&db, note.id).unwrap().unwrap();
+    assert!(migrated.is_trashed);
+    assert_eq!(migrated.title, note.title);
+    repo::set_note_trashed(&db, note.id, false).unwrap();
+    assert_eq!(repo::list_notes(&db, NoteFilter::All).unwrap().len(), 1);
+}
+
+#[test]
+fn failed_backup_install_reopens_original_database() {
+    use notes_db::{backup::replace_database_files_wal_safe, repo};
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("notes.db");
+    let db = notes_db::open_configured_connection(&path).unwrap();
+    let note = repo::create_note(
+        &db,
+        &NewNote {
+            title: "original".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    drop(db);
+    assert!(replace_database_files_wal_safe(&path, &dir.path().join("missing.db")).is_err());
+    let reopened = notes_db::open_configured_connection(&path).unwrap();
+    assert_eq!(
+        repo::get_note(&reopened, note.id).unwrap().unwrap().title,
+        note.title
+    );
 }

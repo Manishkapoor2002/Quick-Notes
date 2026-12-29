@@ -6,7 +6,7 @@ use rusqlite_migration::{M, Migrations};
 
 use crate::error::DbError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 4;
+pub const CURRENT_SCHEMA_VERSION: u32 = 5;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE folders (
@@ -116,12 +116,19 @@ const SCHEMA_V4: &str = r#"
 ALTER TABLE folders ADD COLUMN is_trashed INTEGER NOT NULL DEFAULT 0;
 "#;
 
+// Older databases cannot distinguish individually trashed notes. Leave
+// those in Trash until explicitly restored instead of guessing their origin.
+const SCHEMA_V5: &str = r#"
+ALTER TABLE notes ADD COLUMN trashed_by_folder INTEGER REFERENCES folders(id) ON DELETE SET NULL;
+"#;
+
 pub fn migrations() -> Migrations<'static> {
     Migrations::new(vec![
         M::up(SCHEMA_V1),
         M::up(SCHEMA_V2),
         M::up(SCHEMA_V3),
         M::up(SCHEMA_V4),
+        M::up(SCHEMA_V5),
     ])
 }
 
@@ -190,14 +197,14 @@ mod tests {
         let db_path = dir.path().join("future.db");
         {
             let conn = Connection::open(&db_path).expect("open");
-            conn.execute_batch("PRAGMA user_version = 5;")
+            conn.execute_batch("PRAGMA user_version = 6;")
                 .expect("set user_version");
         }
-        let err = open_configured_connection(&db_path).expect_err("should reject schema v5");
+        let err = open_configured_connection(&db_path).expect_err("should reject schema v6");
         assert!(matches!(
             err,
             DbError::SchemaTooNew {
-                found: 5,
+                found: 6,
                 supported: CURRENT_SCHEMA_VERSION,
             }
         ));

@@ -16,7 +16,7 @@ pub fn show_note_history_dialog(
     db: DbHandle,
     note_id: i64,
     is_locked: bool,
-    on_restored: Rc<dyn Fn()>,
+    on_restored: RestoreHooks,
 ) {
     let dialog = adw::Dialog::builder()
         .title("Note Version History")
@@ -117,7 +117,7 @@ fn build_note_revision_row(
     rev: &NoteRevision,
     current_state: Option<(&str, &str)>,
     is_locked: bool,
-    on_restored: Rc<dyn Fn()>,
+    on_restored: RestoreHooks,
     on_deleted: Rc<dyn Fn()>,
     parent_dlg: adw::Dialog,
 ) -> adw::ActionRow {
@@ -189,8 +189,7 @@ fn build_note_revision_row(
             let on_res2 = on_res.clone();
             let dlg2 = dlg_c.clone();
             let do_restore = move || {
-                if db_exec.restore_note_revision(rid).is_ok() {
-                    on_res2();
+                if on_res2.run(|| db_exec.restore_note_revision(rid)) {
                     dlg2.close();
                 }
             };
@@ -233,7 +232,7 @@ pub fn show_folder_history_dialog(
     parent: &gtk4::Window,
     db: DbHandle,
     has_locked_items: bool,
-    on_restored: Rc<dyn Fn()>,
+    on_restored: RestoreHooks,
 ) {
     let dialog = adw::Dialog::builder()
         .title("Folder Backup & Version History")
@@ -314,8 +313,7 @@ pub fn show_folder_history_dialog(
                     let on_res3 = on_res2.clone();
                     let dlg3 = dlg2.clone();
                     let do_restore = move || {
-                        if db_exec.restore_folder_revision(rid).is_ok() {
-                            on_res3();
+                        if on_res3.run(|| db_exec.restore_folder_revision(rid)) {
                             dlg3.close();
                         }
                     };
@@ -412,4 +410,40 @@ fn compute_line_diff(
         out.push_str("\n(No differences from current version.)");
     }
     out
+}
+
+#[derive(Clone)]
+pub struct RestoreHooks {
+    pub prepare: Rc<dyn Fn() -> bool>,
+    pub completed: Rc<dyn Fn()>,
+    pub parent: gtk4::Window,
+}
+
+impl RestoreHooks {
+    // Called after authentication. Keep preparation and the swap in a single
+    // main-loop turn so no editor can submit a new change between them.
+    pub fn run<T>(&self, restore: impl FnOnce() -> Result<T, notes_db::DbError>) -> bool {
+        if !(self.prepare)() {
+            crate::dialogs::show_operation_error(
+                &self.parent,
+                "Restore paused",
+                "Could not save pending edits. Retry saving before restoring.",
+            );
+            return false;
+        }
+        match restore() {
+            Ok(_) => {
+                (self.completed)();
+                true
+            }
+            Err(e) => {
+                crate::dialogs::show_operation_error(
+                    &self.parent,
+                    "Restore failed",
+                    &e.to_string(),
+                );
+                false
+            }
+        }
+    }
 }

@@ -110,6 +110,8 @@ pub fn update_note_content(
     let plain_text = doc.to_plain_text();
     let now = now_unix_secs();
 
+    let tx = conn.unchecked_transaction()?;
+    let conn = &tx;
     let latest: Option<(i64, String, String, i64, i64)> = conn
         .query_row(
             "SELECT id, title, body_json, is_manual, created_at
@@ -145,10 +147,13 @@ pub fn update_note_content(
         Some(_) => {}
     }
 
-    conn.execute(
+    if conn.execute(
         "UPDATE notes SET title = ?1, body_json = ?2, plain_text = ?3, updated_at = ?4 WHERE id = ?5",
         params![title, body_json, plain_text, now, note_id],
-    )?;
+    )? != 1 {
+        return Err(DbError::NotFound(note_id));
+    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -228,20 +233,31 @@ pub fn set_note_sticky_state(
 pub fn set_note_trashed(conn: &Connection, note_id: i64, trashed: bool) -> Result<(), DbError> {
     let now = now_unix_secs();
     conn.execute(
-        "UPDATE notes SET is_trashed = ?1, is_sticky_open = CASE WHEN ?1 = 1 THEN 0 ELSE is_sticky_open END, updated_at = ?2 WHERE id = ?3",
+        "UPDATE notes SET is_trashed = ?1, trashed_by_folder = NULL,
+         folder_id = CASE WHEN ?1 = 0 AND folder_id IN (SELECT id FROM folders WHERE is_trashed = 1)
+                          THEN NULL ELSE folder_id END,
+         is_sticky_open = CASE WHEN ?1 = 1 THEN 0 ELSE is_sticky_open END, updated_at = ?2 WHERE id = ?3",
         params![i64::from(trashed), now, note_id],
     )?;
     Ok(())
 }
 
 pub fn delete_note_permanently(conn: &Connection, note_id: i64) -> Result<(), DbError> {
-    conn.execute("DELETE FROM notes WHERE id = ?1", [note_id])?;
+    if conn.execute(
+        "DELETE FROM notes WHERE id = ?1 AND is_trashed = 1",
+        [note_id],
+    )? == 0
+    {
+        return Err(DbError::NotFound(note_id));
+    }
     Ok(())
 }
 
 pub fn empty_trash(conn: &Connection) -> Result<usize, DbError> {
-    let count = conn.execute("DELETE FROM notes WHERE is_trashed = 1", [])?;
-    let _ = conn.execute("DELETE FROM folders WHERE is_trashed = 1", [])?;
+    let tx = conn.unchecked_transaction()?;
+    let count = tx.execute("DELETE FROM notes WHERE is_trashed = 1", [])?;
+    tx.execute("DELETE FROM folders WHERE is_trashed = 1", [])?;
+    tx.commit()?;
     Ok(count)
 }
 
@@ -354,7 +370,7 @@ pub fn set_folder_locked(conn: &Connection, folder_id: i64, locked: bool) -> Res
 pub fn search_notes(
     conn: &Connection,
     raw_query: &str,
-    include_trashed: bool,
+    trash_only: bool,
     unlocked_notes: &[i64],
     unlocked_folders: &[i64],
     limit: usize,
@@ -393,8 +409,8 @@ pub fn search_notes(
 
     bind_params.push((limit as i64).into());
     let limit_param = bind_params.len();
-    let trashed_clause = if include_trashed {
-        ""
+    let trashed_clause = if trash_only {
+        " AND n.is_trashed = 1"
     } else {
         " AND n.is_trashed = 0"
     };
@@ -478,30 +494,41 @@ pub fn rename_folder(conn: &Connection, folder_id: i64, new_name: &str) -> Resul
     Ok(())
 }
 
-pub fn set_folder_trashed(
-    conn: &Connection,
-    folder_id: i64,
-    trashed: bool,
-) -> Result<(), DbError> {
-    let now = now_unix_secs();
+pub fn set_folder_trashed(conn: &Connection, folder_id: i64, trashed: bool) -> Result<(), DbError> {
+    let tx = conn.unchecked_transaction()?;
     if trashed {
-        let _ = create_folder_revision(conn, folder_id, "Auto-backup before moving folder to Trash", false);
+        create_folder_revision(
+            &tx,
+            folder_id,
+            "Auto-backup before moving folder to Trash",
+            false,
+        )?;
     }
-    conn.execute(
+    if tx.execute(
         "UPDATE folders SET is_trashed = ?1 WHERE id = ?2",
         params![i64::from(trashed), folder_id],
-    )?;
-    conn.execute(
-        "UPDATE notes SET is_trashed = ?1, updated_at = ?2 WHERE folder_id = ?3",
-        params![i64::from(trashed), now, folder_id],
-    )?;
+    )? != 1
+    {
+        return Err(DbError::NotFound(folder_id));
+    }
+    let sql = if trashed {
+        "UPDATE notes SET is_trashed = 1, trashed_by_folder = ?1, is_sticky_open = 0, updated_at = ?2
+         WHERE folder_id = ?1 AND is_trashed = 0"
+    } else {
+        "UPDATE notes SET is_trashed = 0, trashed_by_folder = NULL, updated_at = ?2
+         WHERE folder_id = ?1 AND trashed_by_folder = ?1"
+    };
+    tx.execute(sql, params![folder_id, now_unix_secs()])?;
+    tx.commit()?;
     Ok(())
 }
 
 pub fn delete_folder(conn: &Connection, folder_id: i64) -> Result<(), DbError> {
-    let _ = create_folder_revision(conn, folder_id, "Auto-backup before folder delete", false);
-    conn.execute("DELETE FROM notes WHERE folder_id = ?1", [folder_id])?;
-    conn.execute("DELETE FROM folders WHERE id = ?1", [folder_id])?;
+    let tx = conn.unchecked_transaction()?;
+    create_folder_revision(&tx, folder_id, "Auto-backup before folder delete", false)?;
+    tx.execute("DELETE FROM notes WHERE folder_id = ?1", [folder_id])?;
+    tx.execute("DELETE FROM folders WHERE id = ?1", [folder_id])?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -951,4 +978,87 @@ pub fn restore_folder_revision(conn: &Connection, revision_id: i64) -> Result<Fo
         },
     )
     .map_err(DbError::from)
+}
+
+/// Bounded card data. Never send a full RichDoc across the UI channel for a list.
+#[derive(Debug, PartialEq, Eq)]
+pub struct NoteSummary {
+    pub id: i64,
+    pub title: String,
+    pub preview: String,
+    pub updated_at: i64,
+    pub is_pinned: bool,
+    pub is_locked_effective: bool,
+    pub is_trashed: bool,
+    pub bg_color: Option<String>,
+}
+
+pub fn note_summaries(
+    conn: &Connection,
+    filter: NoteFilter,
+    query: &str,
+    unlocked_notes: &[i64],
+    unlocked_folders: &[i64],
+) -> Result<Vec<NoteSummary>, DbError> {
+    let trash = filter == NoteFilter::Trash;
+    if !query.trim().is_empty() {
+        // FTS already excludes inaccessible notes, including locked folders.
+        return Ok(
+            search_notes(conn, query, trash, unlocked_notes, unlocked_folders, 100)?
+                .into_iter()
+                .map(|hit| NoteSummary {
+                    id: hit.note_id,
+                    title: hit.title,
+                    preview: hit.snippet,
+                    updated_at: hit.updated_at,
+                    is_pinned: hit.is_pinned,
+                    is_locked_effective: false,
+                    is_trashed: trash,
+                    bg_color: hit.bg_color,
+                })
+                .collect(),
+        );
+    }
+    let (predicate, param) = match filter {
+        NoteFilter::All | NoteFilter::Trash => ("1", None),
+        NoteFilter::Pinned => ("n.is_pinned = 1", None),
+        NoteFilter::Folder(id) => ("n.folder_id = ?2", Some(id)),
+        NoteFilter::Tag(id) => ("n.id IN (SELECT note_id FROM note_tags WHERE tag_id = ?2)", Some(id)),
+        NoteFilter::Checklists => (
+            "EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(n.body_json) THEN n.body_json END, '$.blocks')
+                     WHERE json_extract(value, '$.type') = 'checklist')", None),
+    };
+    let order = if trash { "" } else { "n.is_pinned DESC," };
+    let mut stmt = conn.prepare(&format!(
+        "SELECT n.id, n.title, substr(n.plain_text, 1, 240), n.updated_at, n.is_pinned,
+                n.is_locked, n.folder_id, coalesce(f.is_locked, 0), n.bg_color
+         FROM notes n LEFT JOIN folders f ON n.folder_id = f.id
+         WHERE n.is_trashed = ?1 AND {predicate}
+         ORDER BY {order} n.updated_at DESC, n.id DESC"
+    ))?;
+    let args = std::iter::once(i64::from(trash)).chain(param);
+    let rows = stmt.query_map(rusqlite::params_from_iter(args), |r| {
+        let id = r.get(0)?;
+        let locked = (r.get::<_, bool>(5)? && !unlocked_notes.contains(&id))
+            || (r.get::<_, bool>(7)? && !unlocked_folders.contains(&r.get(6)?));
+        Ok(NoteSummary {
+            id,
+            title: if locked { String::new() } else { r.get(1)? },
+            preview: if locked {
+                String::new()
+            } else {
+                r.get::<_, String>(2)?
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+            },
+            updated_at: r.get(3)?,
+            is_pinned: r.get(4)?,
+            is_locked_effective: locked,
+            is_trashed: trash,
+            bg_color: r.get(8)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }

@@ -82,12 +82,19 @@ enum DbCommand {
         filter: NoteFilter,
         reply: Reply<Vec<Note>>,
     },
+    Summaries {
+        filter: NoteFilter,
+        query: String,
+        notes: Vec<i64>,
+        folders: Vec<i64>,
+        reply: Reply<Vec<repo::NoteSummary>>,
+    },
     ListOpenStickyNotes {
         reply: Reply<Vec<Note>>,
     },
     SearchNotes {
         query: String,
-        include_trashed: bool,
+        trash_only: bool,
         unlocked_notes: Vec<i64>,
         unlocked_folders: Vec<i64>,
         limit: usize,
@@ -440,6 +447,19 @@ fn run_actor_loop(
                 };
                 let _ = reply.send(res);
             }
+            DbCommand::Summaries {
+                filter,
+                query,
+                notes,
+                folders,
+                reply,
+            } => {
+                let result = conn
+                    .as_ref()
+                    .ok_or(DbError::ActorStopped)
+                    .and_then(|c| repo::note_summaries(c, filter, &query, &notes, &folders));
+                let _ = reply.send(result);
+            }
             DbCommand::ListOpenStickyNotes { reply } => {
                 let res = match conn.as_ref() {
                     Some(c) => repo::list_open_sticky_notes(c),
@@ -449,7 +469,7 @@ fn run_actor_loop(
             }
             DbCommand::SearchNotes {
                 query,
-                include_trashed,
+                trash_only,
                 unlocked_notes,
                 unlocked_folders,
                 limit,
@@ -459,7 +479,7 @@ fn run_actor_loop(
                     Some(c) => repo::search_notes(
                         c,
                         &query,
-                        include_trashed,
+                        trash_only,
                         &unlocked_notes,
                         &unlocked_folders,
                         limit,
@@ -739,6 +759,7 @@ fn perform_wal_safe_restore(
     }
     let safety_dir = match safety_dir {
         Ok(dir) => dir,
+        Err(err @ DbError::RollbackFailed(..)) => return Err(err),
         Err(err) => {
             if let Ok(reopened) = open_configured_connection(db_path) {
                 *conn_slot = Some(reopened);
@@ -760,7 +781,8 @@ fn perform_wal_safe_restore(
             Ok(safety_dir)
         }
         Err(err) => {
-            let _ = rollback_database_files_from_safety_dir(db_path, &safety_dir);
+            rollback_database_files_from_safety_dir(db_path, &safety_dir)
+                .map_err(|e| DbError::RollbackFailed(safety_dir, e.to_string()))?;
             if let Ok(restored_orig) = open_configured_connection(db_path) {
                 *conn_slot = Some(restored_orig);
             }
@@ -782,6 +804,24 @@ impl DbHandle {
 
     pub fn get_note(&self, note_id: i64) -> Result<Option<Note>, DbError> {
         self.call(|reply| DbCommand::GetNote { note_id, reply })
+    }
+
+    /// Queue from the UI thread in edit order, without waiting for SQLite.
+    pub fn enqueue_content(
+        &self,
+        note_id: i64,
+        title: String,
+        doc: RichDoc,
+    ) -> Receiver<Result<(), DbError>> {
+        let (reply, rx) = mpsc::channel();
+        // A disconnected receiver reports ActorStopped to the caller.
+        let _ = self.tx.send(DbCommand::UpdateNoteContent {
+            note_id,
+            title,
+            doc,
+            reply,
+        });
+        rx
     }
 
     pub fn update_note_content(
@@ -871,6 +911,22 @@ impl DbHandle {
         self.call(|reply| DbCommand::EmptyTrash { reply })
     }
 
+    pub fn note_summaries(
+        &self,
+        filter: NoteFilter,
+        query: String,
+        notes: Vec<i64>,
+        folders: Vec<i64>,
+    ) -> Result<Vec<repo::NoteSummary>, DbError> {
+        self.call(|reply| DbCommand::Summaries {
+            filter,
+            query,
+            notes,
+            folders,
+            reply,
+        })
+    }
+
     pub fn list_notes(&self, filter: NoteFilter) -> Result<Vec<Note>, DbError> {
         self.call(|reply| DbCommand::ListNotes { filter, reply })
     }
@@ -882,16 +938,16 @@ impl DbHandle {
     pub fn search_notes(
         &self,
         query: impl Into<String>,
-        include_trashed: bool,
+        trash_only: bool,
         limit: usize,
     ) -> Result<Vec<SearchHit>, DbError> {
-        self.search_notes_for_session(query, include_trashed, Vec::new(), Vec::new(), limit)
+        self.search_notes_for_session(query, trash_only, Vec::new(), Vec::new(), limit)
     }
 
     pub fn search_notes_for_session(
         &self,
         query: impl Into<String>,
-        include_trashed: bool,
+        trash_only: bool,
         unlocked_notes: Vec<i64>,
         unlocked_folders: Vec<i64>,
         limit: usize,
@@ -899,7 +955,7 @@ impl DbHandle {
         let query = query.into();
         self.call(|reply| DbCommand::SearchNotes {
             query,
-            include_trashed,
+            trash_only,
             unlocked_notes,
             unlocked_folders,
             limit,

@@ -58,7 +58,7 @@ pub fn save_backup_policy(db: &DbHandle, policy: &BackupPolicy) {
 pub fn build_backups_preferences_page(
     parent_win: &gtk4::Window,
     db: DbHandle,
-    on_restored: Rc<dyn Fn()>,
+    on_restored: crate::history_ui::RestoreHooks,
 ) -> adw::PreferencesPage {
     let page = adw::PreferencesPage::builder()
         .title("Backups & Safety")
@@ -310,8 +310,8 @@ pub fn build_backups_preferences_page(
                             let p_auth = p_exec.clone();
                             let on_res_auth = on_res2.clone();
                             verify_system_password_async(move |res| {
-                                if res.is_ok() && db_auth.restore_from_backup(&p_auth).is_ok() {
-                                    on_res_auth();
+                                if res.is_ok() {
+                                    on_res_auth.run(|| db_auth.restore_from_backup(&p_auth));
                                 }
                             });
                         }

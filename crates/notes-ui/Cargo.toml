@@ -51,3 +51,6 @@ tracing.workspace = true
 gtk4.workspace = true
 cairo-rs = { version = "0.22", features = ["pdf"] }
 libadwaita.workspace = true
+
+[dev-dependencies]
+tempfile = "3.14"

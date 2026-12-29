@@ -334,3 +334,13 @@ pub fn show_delete_note_dialog(
 
     dialog.present(Some(parent));
 }
+
+pub fn show_operation_error(parent: &impl IsA<gtk4::Widget>, heading: &str, detail: &str) {
+    let dialog = adw::AlertDialog::builder()
+        .heading(heading)
+        .body(detail)
+        .body_use_markup(false)
+        .build();
+    dialog.add_response("close", "Close");
+    dialog.present(Some(parent));
+}
