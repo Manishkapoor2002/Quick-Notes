@@ -13,7 +13,7 @@ optdepends=(
     'grim: Wayland screenshot capture fallback'
 )
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
-sha256sums=('f33e637e7ac5d945d6d959815a90788b3ea9e5d74df5339cd06a0543eebdcc72')
+sha256sums=('05786c0ec9a6a7f74a915852499870f7fd44d40cb49f2c0f04583ee851b50389')
 
 prepare() {
     cd "Quick-Notes-${pkgver}"
