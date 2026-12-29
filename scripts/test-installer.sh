@@ -31,13 +31,13 @@ case "$tool" in
             echo "install ok installed"
         elif [[ "$*" == *'Status} $'* ]]; then
             [[ "$CASE" != bad-status ]] || exit 1
-            echo "install ok installed 1.2.0-1"
+            echo "install ok installed 1.2.1-1"
         elif [[ "$CASE" == fresh ]]; then
             exit 1
         elif [[ "$*" == *Status* ]]; then
             echo "install ok installed"
         elif [[ "$CASE" == same ]]; then
-            echo 1.2.0-1
+            echo 1.2.1-1
         elif [[ "$CASE" == newer ]]; then
             echo 2.0.0-1
         else
@@ -46,7 +46,7 @@ case "$tool" in
     cargo)
         case "$1" in
             test) [[ "$CASE" != tests ]] ;;
-            pkgid) echo 'path+file:///fixture/notes-ui#1.2.0' ;;
+            pkgid) echo 'path+file:///fixture/notes-ui#1.2.1' ;;
             auditable|build) [[ "$CASE" != build ]] ;;
             deb)
                 [[ "$CASE" != package ]] || exit 1
@@ -61,22 +61,22 @@ case "$tool" in
             -q) exit 1 ;;
             -qp)
                 if [[ "$*" == *ARCH* ]]; then
-                    echo "notes-ui 1.2.0 $(uname -m)"
+                    echo "notes-ui 1.2.1 $(uname -m)"
                 else
-                    echo 1.2.0-1
+                    echo 1.2.1-1
                 fi ;;
             -qpl) printf '/usr/bin/quicknotes\n/usr/share/applications/io.github.quicknotes.QuickNotes.desktop\n' ;;
             *) exit 2 ;;
         esac ;;
     makepkg)
-        [[ "$1" == --noextract && -x src/Quick-Notes-1.2.0/target/release/quicknotes ]]
+        [[ "$1" == --noextract && -x src/Quick-Notes-1.2.1/target/release/quicknotes ]]
         grep -q '^package()' PKGBUILD
         if grep -q '^source=' PKGBUILD; then exit 1; fi
-        echo archive > "$PKGDEST/quicknotes-1.2.0-1-x86_64.pkg.tar.zst" ;;
+        echo archive > "$PKGDEST/quicknotes-1.2.1-1-x86_64.pkg.tar.zst" ;;
     pacman)
         case "$1" in
             -Q) exit 1 ;;
-            -Qp) echo "quicknotes 1.2.0-1" ;;
+            -Qp) echo "quicknotes 1.2.1-1" ;;
             -Qqlp) printf '/usr/bin/quicknotes\n/usr/share/applications/io.github.quicknotes.QuickNotes.desktop\n' ;;
             *) exit 2 ;;
         esac ;;
@@ -94,7 +94,7 @@ case "$tool" in
         case "$3" in
             Package) if [[ "$CASE" == bad-name ]]; then echo other; else echo notes-ui; fi ;;
             Architecture) if [[ "$CASE" == bad-arch ]]; then echo other; else dpkg --print-architecture; fi ;;
-            Version) if [[ "$CASE" == bad-version ]]; then echo 0; else echo 1.2.0-1; fi ;;
+            Version) if [[ "$CASE" == bad-version ]]; then echo 0; else echo 1.2.1-1; fi ;;
         esac ;;
     apt-get)
         [[ "$1" == -s && "$*" == *--no-remove* && "$(cat "${!#}")" == fresh ]]
