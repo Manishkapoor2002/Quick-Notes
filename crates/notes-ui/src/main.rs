@@ -8,7 +8,6 @@ mod hub;
 mod pdf_export;
 mod rich_codec;
 mod sticky;
-mod sync_bus;
 mod table_widget;
 
 use std::cell::RefCell;
@@ -20,6 +19,7 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use notes_core::AppTheme;
 use notes_db::DbActor;
+use notes_ui::sync_bus;
 use notes_desktop::paths;
 use notes_desktop::shortcuts::{HotkeyStatus, register_quick_add_shortcut};
 use notes_desktop::tray::{TrayAction, spawn_tray};

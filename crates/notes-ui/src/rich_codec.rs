@@ -1836,7 +1836,11 @@ mod tests {
     #[test]
     fn rich_codec_roundtrip_when_display_available() {
         // Skip gracefully if no Wayland/X11 display is attached in CI/headless shell
-        if gtk4::init().is_err() {
+        if let Err(error) = gtk4::init() {
+            assert!(
+                std::env::var_os("QUICKNOTES_REQUIRE_DISPLAY").is_none(),
+                "GTK display required for this test run: {error}"
+            );
             return;
         }
         let table = create_tag_table();
