@@ -36,6 +36,66 @@ pub fn contrast_fg_for_hex(hex: &str) -> &'static str {
     if lum > 0.45 { "#1E1E1E" } else { "#F8FAFC" }
 }
 
+/// Returns the static CSS class suffix for a built-in `NOTE_COLOR_PRESETS` hex value.
+pub fn preset_class_for_bg(hex: &str) -> Option<&'static str> {
+    match hex.to_ascii_uppercase().as_str() {
+        "#FEF9C3" => Some("yellow"),
+        "#DCFCE7" => Some("mint"),
+        "#E0F2FE" => Some("sky"),
+        "#F3E8FF" => Some("lavender"),
+        "#FFE4E6" => Some("rose"),
+        "#F5EFE6" => Some("sand"),
+        "#E5E7EB" => Some("graphite"),
+        _ => None,
+    }
+}
+
+fn clear_preset_classes(widget: &impl IsA<gtk4::Widget>) {
+    for suffix in [
+        "yellow",
+        "mint",
+        "sky",
+        "lavender",
+        "rose",
+        "sand",
+        "graphite",
+    ] {
+        widget.remove_css_class(&format!("note-preset-{suffix}"));
+    }
+}
+
+fn set_shared_style_rule(key: String, rule: Option<String>) {
+    thread_local! {
+        static SHARED_STYLE: std::cell::RefCell<(
+            Option<gtk4::CssProvider>,
+            std::collections::HashMap<String, String>,
+        )> = std::cell::RefCell::new((None, std::collections::HashMap::new()));
+    }
+    SHARED_STYLE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let changed = match rule {
+            Some(r) => guard.1.insert(key, r.clone()).as_deref() != Some(r.as_str()),
+            None => guard.1.remove(&key).is_some(),
+        };
+        if !changed {
+            return;
+        }
+        let combined: String = guard.1.values().map(String::as_str).collect();
+        let provider = guard.0.get_or_insert_with(|| {
+            let p = gtk4::CssProvider::new();
+            if let Some(display) = gdk::Display::default() {
+                gtk4::style_context_add_provider_for_display(
+                    &display,
+                    &p,
+                    gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+                );
+            }
+            p
+        });
+        provider.load_from_string(&combined);
+    });
+}
+
 /// Applies per-note surface color, font family/size, line-height, and paragraph spacing
 /// to `surface_widget` and `text_view`.
 pub fn apply_note_style(
@@ -44,12 +104,20 @@ pub fn apply_note_style(
     surface_widget: &impl IsA<gtk4::Widget>,
     text_view: &gtk4::TextView,
 ) {
+    clear_preset_classes(surface_widget);
     let class_name = format!("note-surface-{note_id}");
     surface_widget.add_css_class(&class_name);
 
     let mut css = String::new();
     if let Some(bg) = &style.bg_color
-        && !bg.is_empty() && gdk::RGBA::parse(bg).is_ok() {
+        && !bg.is_empty()
+        && gdk::RGBA::parse(bg).is_ok()
+    {
+        if style.fg_color.is_none()
+            && let Some(suffix) = preset_class_for_bg(bg)
+        {
+            surface_widget.add_css_class(&format!("note-preset-{suffix}"));
+        } else {
             let dark_bg = NOTE_COLOR_PRESETS
                 .iter()
                 .find(|(_, l, _)| *l == bg.as_str())
@@ -72,6 +140,7 @@ pub fn apply_note_style(
                  @media (prefers-color-scheme: dark) {{ .{class_name} {{ background-color: {dark_bg}; color: {fg_dark}; }} }}\n"
             ));
         }
+    }
 
     if style.font_family.is_some() || style.font_size_pt.is_some() {
         let mut font_rules = String::new();
@@ -93,27 +162,7 @@ pub fn apply_note_style(
         }
     }
 
-    if !css.is_empty() {
-        thread_local! {
-            static STYLE_PROVIDERS: std::cell::RefCell<std::collections::HashMap<String, gtk4::CssProvider>> =
-                std::cell::RefCell::new(std::collections::HashMap::new());
-        }
-        STYLE_PROVIDERS.with(|map| {
-            let mut m = map.borrow_mut();
-            if let Some(provider) = m.get(&class_name) {
-                provider.load_from_string(&css);
-            } else if let Some(display) = gdk::Display::default() {
-                let provider = gtk4::CssProvider::new();
-                provider.load_from_string(&css);
-                gtk4::style_context_add_provider_for_display(
-                    &display,
-                    &provider,
-                    gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
-                );
-                m.insert(class_name.clone(), provider);
-            }
-        });
-    }
+    set_shared_style_rule(class_name, (!css.is_empty()).then_some(css));
 
     // Paragraph spacing & line height
     text_view.set_pixels_above_lines(style.pixels_above_lines.unwrap_or(2));

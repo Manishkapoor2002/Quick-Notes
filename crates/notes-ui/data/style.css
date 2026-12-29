@@ -186,3 +186,30 @@ checkbutton.note-check check:checked {
     opacity: 1.0;
     background-color: alpha(@accent_bg_color, 0.14);
 }
+
+/* Static preset classes avoid leaking one global GtkCssProvider per colored note. */
+.note-preset-yellow { background-color: #FEF9C3; color: #1E1E1E; }
+.note-preset-mint { background-color: #DCFCE7; color: #1E1E1E; }
+.note-preset-sky { background-color: #E0F2FE; color: #1E1E1E; }
+.note-preset-lavender { background-color: #F3E8FF; color: #1E1E1E; }
+.note-preset-rose { background-color: #FFE4E6; color: #1E1E1E; }
+.note-preset-sand { background-color: #F5EFE6; color: #1E1E1E; }
+.note-preset-graphite { background-color: #E5E7EB; color: #1E1E1E; }
+
+@media (prefers-color-scheme: dark) {
+    .note-preset-yellow { background-color: #423A1A; color: #F8FAFC; }
+    .note-preset-mint { background-color: #183B28; color: #F8FAFC; }
+    .note-preset-sky { background-color: #173347; color: #F8FAFC; }
+    .note-preset-lavender { background-color: #322245; color: #F8FAFC; }
+    .note-preset-rose { background-color: #451F26; color: #F8FAFC; }
+    .note-preset-sand { background-color: #38322A; color: #F8FAFC; }
+    .note-preset-graphite { background-color: #2B2D31; color: #F8FAFC; }
+}
+
+.note-accent-preset-yellow { background-color: #FEF9C3; }
+.note-accent-preset-mint { background-color: #DCFCE7; }
+.note-accent-preset-sky { background-color: #E0F2FE; }
+.note-accent-preset-lavender { background-color: #F3E8FF; }
+.note-accent-preset-rose { background-color: #FFE4E6; }
+.note-accent-preset-sand { background-color: #F5EFE6; }
+.note-accent-preset-graphite { background-color: #E5E7EB; }

@@ -1673,7 +1673,7 @@ fn wire_signals(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
                         Rc::new(move || schedule_debounced_save(&s_cb, &w_cb)),
                     );
                     wc.find_bar.refresh();
-                    update_editor_stats(&wc.stats_label, &doc.to_plain_text());
+                    update_editor_stats_doc(&wc.stats_label, doc);
                     state.borrow_mut().is_loading_note = false;
                 }
             }
@@ -1848,10 +1848,7 @@ fn load_note_into_editor(state: &Rc<RefCell<HubState>>, w: &HubWidgets, note_id:
     }
 
     let is_folder_locked = note.folder_id.is_some_and(|fid| {
-        let folder_locked = list_all_folders(&db)
-            .into_iter()
-            .find(|f| f.id == fid)
-            .is_some_and(|f| f.is_locked);
+        let folder_locked = db.is_folder_locked(fid).unwrap_or(true);
         folder_locked && !state.borrow().unlocked_folders.contains(&fid)
     });
     let is_note_locked = note.is_locked && !state.borrow().unlocked_notes.contains(&note.id);
@@ -1908,7 +1905,7 @@ fn load_note_into_editor(state: &Rc<RefCell<HubState>>, w: &HubWidgets, note_id:
 
     w.pin_btn.set_active(note.is_pinned);
     w.stats_label.set_visible(true);
-    update_editor_stats(&w.stats_label, &doc.to_plain_text());
+    update_editor_stats_doc(&w.stats_label, &doc);
     w.title_entry.set_editable(!in_trash);
 
     w.editor_stack.set_visible_child_name("editor");
@@ -1919,9 +1916,13 @@ fn load_note_into_editor(state: &Rc<RefCell<HubState>>, w: &HubWidgets, note_id:
     state.borrow_mut().is_loading_note = false;
 }
 
-fn update_editor_stats(lbl: &gtk4::Label, plain_text: &str) {
-    let words = plain_text.split_whitespace().count();
-    let chars = plain_text.chars().count();
+fn update_editor_stats_doc(lbl: &gtk4::Label, doc: &RichDoc) {
+    let mut words = 0usize;
+    let mut chars = doc.blocks.len().saturating_sub(1); // '\n' separators between blocks
+    for block in &doc.blocks {
+        words += block.text.split_whitespace().count();
+        chars += block.text.chars().count();
+    }
     let mins = (words / 200).max(1);
     lbl.set_text(&format!("{words} words • {chars} chars • {mins} min read"));
 }
@@ -1944,7 +1945,7 @@ fn schedule_debounced_save(state: &Rc<RefCell<HubState>>, w: &HubWidgets) {
     let title = w.title_entry.text().to_string();
     let buf = w.text_view.buffer();
     let doc = extract_rich_doc(&buf);
-    update_editor_stats(&w.stats_label, &doc.to_plain_text());
+    update_editor_stats_doc(&w.stats_label, &doc);
 
     let cursor_offset = cursor_char_offset(&buf);
     let (bus, src, undo_rc) = {
@@ -2193,30 +2194,41 @@ fn build_note_card_row(
     let accent = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     accent.add_css_class("note-accent-bar");
     if let Some(hex) = &item.bg_color
-        && gdk::RGBA::parse(hex).is_ok() {
+        && gdk::RGBA::parse(hex).is_ok()
+    {
+        if let Some(suffix) = crate::appearance::preset_class_for_bg(hex) {
+            accent.add_css_class(&format!("note-accent-preset-{suffix}"));
+        } else {
             let cls = format!("note-accent-{}", item.id);
             accent.add_css_class(&cls);
-            let css = format!(".{cls} {{ background-color: {hex}; }}");
+            let rule = format!(".{cls} {{ background-color: {hex}; }}\n");
             thread_local! {
-                static CARD_PROVIDERS: RefCell<std::collections::HashMap<String, gtk4::CssProvider>> =
-                    RefCell::new(std::collections::HashMap::new());
+                static SHARED_CARD_PROVIDER: RefCell<(
+                    Option<gtk4::CssProvider>,
+                    std::collections::HashMap<String, String>,
+                )> = RefCell::new((None, std::collections::HashMap::new()));
             }
-            CARD_PROVIDERS.with(|map| {
-                let mut m = map.borrow_mut();
-                if let Some(provider) = m.get(&cls) {
-                    provider.load_from_string(&css);
-                } else if let Some(display) = gdk::Display::default() {
-                    let provider = gtk4::CssProvider::new();
-                    provider.load_from_string(&css);
-                    gtk4::style_context_add_provider_for_display(
-                        &display,
-                        &provider,
-                        gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
-                    );
-                    m.insert(cls, provider);
+            SHARED_CARD_PROVIDER.with(|cell| {
+                let mut guard = cell.borrow_mut();
+                if guard.1.insert(cls, rule.clone()).as_deref() == Some(rule.as_str()) {
+                    return;
                 }
+                let combined: String = guard.1.values().map(String::as_str).collect();
+                let provider = guard.0.get_or_insert_with(|| {
+                    let p = gtk4::CssProvider::new();
+                    if let Some(display) = gdk::Display::default() {
+                        gtk4::style_context_add_provider_for_display(
+                            &display,
+                            &p,
+                            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+                        );
+                    }
+                    p
+                });
+                provider.load_from_string(&combined);
             });
         }
+    }
     hbox.append(&accent);
 
     let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 3);

@@ -6,7 +6,7 @@ use rusqlite_migration::{M, Migrations};
 
 use crate::error::DbError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 5;
+pub const CURRENT_SCHEMA_VERSION: u32 = 6;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE folders (
@@ -122,6 +122,42 @@ const SCHEMA_V5: &str = r#"
 ALTER TABLE notes ADD COLUMN trashed_by_folder INTEGER REFERENCES folders(id) ON DELETE SET NULL;
 "#;
 
+const SCHEMA_V6: &str = r#"
+ALTER TABLE notes ADD COLUMN has_checklist INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE notes ADD COLUMN preview TEXT NOT NULL DEFAULT '';
+
+UPDATE notes SET has_checklist = 1
+WHERE EXISTS (
+    SELECT 1 FROM json_each(CASE WHEN json_valid(body_json) THEN body_json END, '$.blocks')
+    WHERE json_extract(value, '$.type') = 'checklist'
+);
+
+UPDATE notes SET preview = CASE
+    WHEN instr(plain_text, char(10)) > 0
+        THEN substr(plain_text, 1, min(240, instr(plain_text, char(10)) - 1))
+    ELSE substr(plain_text, 1, 240)
+END;
+
+CREATE INDEX IF NOT EXISTS idx_notes_active_sort
+    ON notes(is_trashed, is_pinned DESC, updated_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_notes_folder_sort
+    ON notes(is_trashed, folder_id, is_pinned DESC, updated_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_notes_pinned
+    ON notes(updated_at DESC, id DESC)
+    WHERE is_trashed = 0 AND is_pinned = 1;
+CREATE INDEX IF NOT EXISTS idx_notes_checklist
+    ON notes(is_pinned DESC, updated_at DESC, id DESC)
+    WHERE is_trashed = 0 AND has_checklist = 1;
+CREATE INDEX IF NOT EXISTS idx_notes_sticky_open
+    ON notes(id)
+    WHERE is_trashed = 0 AND is_sticky_open = 1 AND is_locked = 0;
+CREATE INDEX IF NOT EXISTS idx_notes_trashed_by_folder
+    ON notes(trashed_by_folder)
+    WHERE trashed_by_folder IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_note_tags_tag
+    ON note_tags(tag_id, note_id);
+"#;
+
 pub fn migrations() -> Migrations<'static> {
     Migrations::new(vec![
         M::up(SCHEMA_V1),
@@ -129,6 +165,7 @@ pub fn migrations() -> Migrations<'static> {
         M::up(SCHEMA_V3),
         M::up(SCHEMA_V4),
         M::up(SCHEMA_V5),
+        M::up(SCHEMA_V6),
     ])
 }
 
@@ -171,7 +208,11 @@ pub fn open_configured_connection(db_path: &Path) -> Result<Connection, DbError>
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = FULL;
          PRAGMA foreign_keys = ON;
-         PRAGMA busy_timeout = 5000;",
+         PRAGMA busy_timeout = 5000;
+         PRAGMA cache_size = -16384;
+         PRAGMA mmap_size = 67108864;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA wal_autocheckpoint = 1000;",
     )?;
 
     let user_version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -197,14 +238,14 @@ mod tests {
         let db_path = dir.path().join("future.db");
         {
             let conn = Connection::open(&db_path).expect("open");
-            conn.execute_batch("PRAGMA user_version = 6;")
+            conn.execute_batch("PRAGMA user_version = 7;")
                 .expect("set user_version");
         }
-        let err = open_configured_connection(&db_path).expect_err("should reject schema v6");
+        let err = open_configured_connection(&db_path).expect_err("should reject schema v7");
         assert!(matches!(
             err,
             DbError::SchemaTooNew {
-                found: 6,
+                found: 7,
                 supported: CURRENT_SCHEMA_VERSION,
             }
         ));

@@ -11,6 +11,22 @@ fn now_unix_secs() -> i64 {
     Utc::now().timestamp()
 }
 
+fn note_preview(plain_text: &str) -> String {
+    let first_line = plain_text.split('\n').next().unwrap_or_default();
+    match first_line.char_indices().nth(240) {
+        Some((byte_end, _)) => first_line[..byte_end].to_owned(),
+        None => first_line.to_owned(),
+    }
+}
+
+fn json_has_checklist(body_json: &str) -> bool {
+    // Fast pre-check avoids JSON parse for the common non-checklist case.
+    body_json.contains("\"checklist\"")
+        && RichDoc::from_json(body_json)
+            .map(|doc| doc.has_checklist())
+            .unwrap_or(false)
+}
+
 fn map_note_row(row: &Row<'_>) -> rusqlite::Result<Note> {
     Ok(Note {
         id: row.get(0)?,
@@ -50,54 +66,80 @@ const NOTE_SELECT_COLS: &str = "
 pub fn create_note(conn: &Connection, input: &NewNote) -> Result<Note, DbError> {
     let body_json = input.doc.to_json()?;
     let plain_text = input.doc.to_plain_text();
+    let has_checklist = i64::from(input.doc.has_checklist());
+    let preview = note_preview(&plain_text);
     let uuid = Note::new_uuid();
     let now = now_unix_secs();
 
-    conn.execute(
+    let mut stmt = conn.prepare_cached(
         "INSERT INTO notes (
-            uuid, folder_id, title, body_json, plain_text,
+            uuid, folder_id, title, body_json, plain_text, has_checklist, preview,
             bg_color, fg_color, font_family, font_size_pt, line_height,
             pixels_above_lines, pixels_below_lines,
             is_pinned, is_sticky_open, sticky_width, sticky_height,
             is_trashed, is_locked, created_at, updated_at
         ) VALUES (
-            ?1, ?2, ?3, ?4, ?5,
-            ?6, ?7, ?8, ?9, ?10,
-            ?11, ?12,
-            ?13, ?14, ?15, ?16,
-            0, ?17, ?18, ?18
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7,
+            ?8, ?9, ?10, ?11, ?12,
+            ?13, ?14,
+            ?15, ?16, ?17, ?18,
+            0, ?19, ?20, ?20
         )",
-        params![
-            uuid,
-            input.folder_id,
-            input.title,
-            body_json,
-            plain_text,
-            input.style.bg_color,
-            input.style.fg_color,
-            input.style.font_family,
-            input.style.font_size_pt,
-            input.style.line_height,
-            input.style.pixels_above_lines,
-            input.style.pixels_below_lines,
-            i64::from(input.is_pinned),
-            i64::from(input.is_sticky_open),
-            input.sticky_width,
-            input.sticky_height,
-            i64::from(input.is_locked),
-            now,
-        ],
     )?;
+    stmt.execute(params![
+        uuid,
+        input.folder_id,
+        input.title,
+        body_json,
+        plain_text,
+        has_checklist,
+        preview,
+        input.style.bg_color,
+        input.style.fg_color,
+        input.style.font_family,
+        input.style.font_size_pt,
+        input.style.line_height,
+        input.style.pixels_above_lines,
+        input.style.pixels_below_lines,
+        i64::from(input.is_pinned),
+        i64::from(input.is_sticky_open),
+        input.sticky_width,
+        input.sticky_height,
+        i64::from(input.is_locked),
+        now,
+    ])?;
 
     let id = conn.last_insert_rowid();
-    get_note(conn, id)?.ok_or(DbError::Sqlite(rusqlite::Error::QueryReturnedNoRows))
+    Ok(Note {
+        id,
+        uuid,
+        folder_id: input.folder_id,
+        title: input.title.clone(),
+        body_json,
+        plain_text,
+        style: input.style.clone(),
+        is_pinned: input.is_pinned,
+        is_sticky_open: input.is_sticky_open,
+        sticky_width: input.sticky_width,
+        sticky_height: input.sticky_height,
+        is_trashed: false,
+        is_locked: input.is_locked,
+        created_at: now,
+        updated_at: now,
+    })
 }
 
 pub fn get_note(conn: &Connection, note_id: i64) -> Result<Option<Note>, DbError> {
-    let sql = format!("SELECT {NOTE_SELECT_COLS} FROM notes WHERE id = ?1");
-    conn.query_row(&sql, [note_id], map_note_row)
+    let mut stmt = conn.prepare_cached(&format!("SELECT {NOTE_SELECT_COLS} FROM notes WHERE id = ?1"))?;
+    stmt.query_row([note_id], map_note_row)
         .optional()
         .map_err(DbError::from)
+}
+
+pub fn is_folder_locked(conn: &Connection, folder_id: i64) -> Result<bool, DbError> {
+    let mut stmt = conn.prepare_cached("SELECT is_locked FROM folders WHERE id = ?1")?;
+    let locked: Option<i64> = stmt.query_row([folder_id], |r| r.get(0)).optional()?;
+    Ok(locked.unwrap_or(0) != 0)
 }
 
 pub fn update_note_content(
@@ -108,50 +150,104 @@ pub fn update_note_content(
 ) -> Result<(), DbError> {
     let body_json = doc.to_json()?;
     let plain_text = doc.to_plain_text();
+    let has_checklist = i64::from(doc.has_checklist());
+    let preview = note_preview(&plain_text);
     let now = now_unix_secs();
 
     let tx = conn.unchecked_transaction()?;
     let conn = &tx;
-    let latest: Option<(i64, String, String, i64, i64)> = conn
-        .query_row(
-            "SELECT id, title, body_json, is_manual, created_at
+    // Compare metadata and byte length before pulling a large historical body_json blob.
+    let latest: Option<(i64, String, i64, i64, i64)> = {
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, title, octet_length(body_json), is_manual, created_at
              FROM note_revisions WHERE note_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 1",
-            [note_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-        )
-        .optional()?;
+        )?;
+        stmt.query_row([note_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .optional()?
+    };
+    let unchanged = match &latest {
+        Some((rev_id, lt, lb_len, _, _))
+            if lt == title && *lb_len == body_json.len() as i64 =>
+        {
+            let mut stmt =
+                conn.prepare_cached("SELECT body_json FROM note_revisions WHERE id = ?1")?;
+            let lb: String = stmt.query_row([rev_id], |r| r.get(0))?;
+            lb == body_json
+        }
+        _ => false,
+    };
     match latest {
         None => {
-            conn.execute(
+            let mut stmt = conn.prepare_cached(
                 "INSERT INTO note_revisions (note_id, title, body_json, plain_text, change_summary, is_manual, created_at)
                  VALUES (?1, ?2, ?3, ?4, 'Initial version', 0, ?5)",
-                params![note_id, title, body_json, plain_text, now],
             )?;
+            stmt.execute(params![note_id, title, body_json, plain_text, now])?;
         }
-        Some((rev_id, lt, lb, is_manual, created_at)) if lt != title || lb != body_json => {
+        Some((rev_id, _, _, is_manual, created_at)) if !unchanged => {
             if is_manual == 0 && now.saturating_sub(created_at) < 300 {
-                conn.execute(
+                let mut stmt = conn.prepare_cached(
                     "UPDATE note_revisions
                      SET title = ?1, body_json = ?2, plain_text = ?3, change_summary = 'Auto-saved checkpoint', created_at = ?4
                      WHERE id = ?5",
-                    params![title, body_json, plain_text, now, rev_id],
                 )?;
+                stmt.execute(params![title, body_json, plain_text, now, rev_id])?;
             } else {
-                conn.execute(
+                let mut stmt = conn.prepare_cached(
                     "INSERT INTO note_revisions (note_id, title, body_json, plain_text, change_summary, is_manual, created_at)
                      VALUES (?1, ?2, ?3, ?4, 'Auto-saved checkpoint', 0, ?5)",
-                    params![note_id, title, body_json, plain_text, now],
                 )?;
+                stmt.execute(params![note_id, title, body_json, plain_text, now])?;
             }
         }
         Some(_) => {}
     }
 
-    if conn.execute(
-        "UPDATE notes SET title = ?1, body_json = ?2, plain_text = ?3, updated_at = ?4 WHERE id = ?5",
-        params![title, body_json, plain_text, now, note_id],
-    )? != 1 {
+    // Avoid firing the FTS5 trigger (AFTER UPDATE OF title, plain_text) on formatting-only saves.
+    let current_text: Option<(String, i64, String)> = {
+        let mut stmt = conn.prepare_cached(
+            "SELECT title, octet_length(plain_text), preview FROM notes WHERE id = ?1",
+        )?;
+        stmt.query_row([note_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()?
+    };
+    let Some((cur_title, cur_pt_len, cur_preview)) = current_text else {
         return Err(DbError::NotFound(note_id));
+    };
+    let text_unchanged = cur_title == title
+        && cur_pt_len == plain_text.len() as i64
+        && cur_preview == preview
+        && {
+            let mut stmt = conn.prepare_cached("SELECT plain_text FROM notes WHERE id = ?1")?;
+            let cur_pt: String = stmt.query_row([note_id], |r| r.get(0))?;
+            cur_pt == plain_text
+        };
+
+    if text_unchanged {
+        let mut stmt = conn.prepare_cached(
+            "UPDATE notes SET body_json = ?1, has_checklist = ?2, updated_at = ?3 WHERE id = ?4",
+        )?;
+        if stmt.execute(params![body_json, has_checklist, now, note_id])? != 1 {
+            return Err(DbError::NotFound(note_id));
+        }
+    } else {
+        let mut stmt = conn.prepare_cached(
+            "UPDATE notes SET title = ?1, body_json = ?2, plain_text = ?3, has_checklist = ?4, preview = ?5, updated_at = ?6 WHERE id = ?7",
+        )?;
+        if stmt.execute(params![
+            title,
+            body_json,
+            plain_text,
+            has_checklist,
+            preview,
+            now,
+            note_id
+        ])? != 1
+        {
+            return Err(DbError::NotFound(note_id));
+        }
     }
     tx.commit()?;
     Ok(())
@@ -262,49 +358,44 @@ pub fn empty_trash(conn: &Connection) -> Result<usize, DbError> {
 }
 
 pub fn list_notes(conn: &Connection, filter: NoteFilter) -> Result<Vec<Note>, DbError> {
-    let mut notes = match filter {
+    let notes = match filter {
         NoteFilter::All => {
-            let sql = format!(
+            let mut stmt = conn.prepare_cached(&format!(
                 "SELECT {NOTE_SELECT_COLS} FROM notes WHERE is_trashed = 0 ORDER BY is_pinned DESC, updated_at DESC, id DESC"
-            );
-            let mut stmt = conn.prepare(&sql)?;
+            ))?;
             let rows = stmt.query_map([], map_note_row)?;
             rows.collect::<Result<Vec<_>, _>>()?
         }
         NoteFilter::Pinned => {
-            let sql = format!(
+            let mut stmt = conn.prepare_cached(&format!(
                 "SELECT {NOTE_SELECT_COLS} FROM notes WHERE is_trashed = 0 AND is_pinned = 1 ORDER BY updated_at DESC, id DESC"
-            );
-            let mut stmt = conn.prepare(&sql)?;
+            ))?;
             let rows = stmt.query_map([], map_note_row)?;
             rows.collect::<Result<Vec<_>, _>>()?
         }
         NoteFilter::Checklists => {
-            let sql = format!(
-                "SELECT {NOTE_SELECT_COLS} FROM notes WHERE is_trashed = 0 AND body_json LIKE '%\"checklist\"%' ORDER BY is_pinned DESC, updated_at DESC, id DESC"
-            );
-            let mut stmt = conn.prepare(&sql)?;
+            let mut stmt = conn.prepare_cached(&format!(
+                "SELECT {NOTE_SELECT_COLS} FROM notes WHERE is_trashed = 0 AND has_checklist = 1 ORDER BY is_pinned DESC, updated_at DESC, id DESC"
+            ))?;
             let rows = stmt.query_map([], map_note_row)?;
             rows.collect::<Result<Vec<_>, _>>()?
         }
         NoteFilter::Trash => {
-            let sql = format!(
+            let mut stmt = conn.prepare_cached(&format!(
                 "SELECT {NOTE_SELECT_COLS} FROM notes WHERE is_trashed = 1 ORDER BY updated_at DESC, id DESC"
-            );
-            let mut stmt = conn.prepare(&sql)?;
+            ))?;
             let rows = stmt.query_map([], map_note_row)?;
             rows.collect::<Result<Vec<_>, _>>()?
         }
         NoteFilter::Folder(folder_id) => {
-            let sql = format!(
+            let mut stmt = conn.prepare_cached(&format!(
                 "SELECT {NOTE_SELECT_COLS} FROM notes WHERE is_trashed = 0 AND folder_id = ?1 ORDER BY is_pinned DESC, updated_at DESC, id DESC"
-            );
-            let mut stmt = conn.prepare(&sql)?;
+            ))?;
             let rows = stmt.query_map([folder_id], map_note_row)?;
             rows.collect::<Result<Vec<_>, _>>()?
         }
         NoteFilter::Tag(tag_id) => {
-            let sql = format!(
+            let mut stmt = conn.prepare_cached(
                 "SELECT n.id, n.uuid, n.folder_id, n.title, n.body_json, n.plain_text,
                         n.bg_color, n.fg_color, n.font_family, n.font_size_pt, n.line_height,
                         n.pixels_above_lines, n.pixels_below_lines,
@@ -313,33 +404,23 @@ pub fn list_notes(conn: &Connection, filter: NoteFilter) -> Result<Vec<Note>, Db
                  FROM notes n
                  INNER JOIN note_tags nt ON nt.note_id = n.id
                  WHERE n.is_trashed = 0 AND nt.tag_id = ?1
-                 ORDER BY n.is_pinned DESC, n.updated_at DESC, n.id DESC"
-            );
-            let mut stmt = conn.prepare(&sql)?;
+                 ORDER BY n.is_pinned DESC, n.updated_at DESC, n.id DESC",
+            )?;
             let rows = stmt.query_map([tag_id], map_note_row)?;
             rows.collect::<Result<Vec<_>, _>>()?
         }
     };
 
-    if matches!(filter, NoteFilter::Checklists) {
-        notes.retain(|n| {
-            RichDoc::from_json(&n.body_json)
-                .map(|doc| doc.has_checklist())
-                .unwrap_or(false)
-        });
-    }
-
     Ok(notes)
 }
 
 pub fn list_open_sticky_notes(conn: &Connection) -> Result<Vec<Note>, DbError> {
-    let sql = format!(
+    let mut stmt = conn.prepare_cached(&format!(
         "SELECT {NOTE_SELECT_COLS} FROM notes
          WHERE is_trashed = 0 AND is_sticky_open = 1 AND is_locked = 0
            AND (folder_id IS NULL OR folder_id NOT IN (SELECT id FROM folders WHERE is_locked = 1))
          ORDER BY id ASC"
-    );
-    let mut stmt = conn.prepare(&sql)?;
+    ))?;
     let rows = stmt.query_map([], map_note_row)?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
@@ -533,7 +614,7 @@ pub fn delete_folder(conn: &Connection, folder_id: i64) -> Result<(), DbError> {
 }
 
 pub fn list_folders(conn: &Connection) -> Result<Vec<Folder>, DbError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT id, name, color_hex, sort_order, is_locked, is_trashed, created_at FROM folders WHERE is_trashed = 0 ORDER BY sort_order ASC, name ASC",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -551,7 +632,7 @@ pub fn list_folders(conn: &Connection) -> Result<Vec<Folder>, DbError> {
 }
 
 pub fn list_trashed_folders(conn: &Connection) -> Result<Vec<Folder>, DbError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT id, name, color_hex, sort_order, is_locked, is_trashed, created_at FROM folders WHERE is_trashed = 1 ORDER BY name ASC",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -600,7 +681,7 @@ pub fn remove_tag_from_note(
 }
 
 pub fn list_tags(conn: &Connection) -> Result<Vec<Tag>, DbError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT t.id, t.name, COUNT(CASE WHEN n.is_trashed = 0 THEN 1 END) AS note_count
          FROM tags t
          LEFT JOIN note_tags nt ON nt.tag_id = t.id
@@ -641,7 +722,7 @@ pub fn delete_tag(conn: &Connection, tag_id: i64) -> Result<(), DbError> {
 }
 
 pub fn list_tags_for_note(conn: &Connection, note_id: i64) -> Result<Vec<Tag>, DbError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT t.id, t.name FROM tags t
          INNER JOIN note_tags nt ON nt.tag_id = t.id
          WHERE nt.note_id = ?1
@@ -658,21 +739,18 @@ pub fn list_tags_for_note(conn: &Connection, note_id: i64) -> Result<Vec<Tag>, D
 }
 
 pub fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>, DbError> {
-    conn.query_row(
-        "SELECT value FROM app_settings WHERE key = ?1",
-        [key],
-        |r| r.get(0),
-    )
-    .optional()
-    .map_err(DbError::from)
+    let mut stmt = conn.prepare_cached("SELECT value FROM app_settings WHERE key = ?1")?;
+    stmt.query_row([key], |r| r.get(0))
+        .optional()
+        .map_err(DbError::from)
 }
 
 pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<(), DbError> {
-    conn.execute(
+    let mut stmt = conn.prepare_cached(
         "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        params![key, value],
     )?;
+    stmt.execute(params![key, value])?;
     Ok(())
 }
 
@@ -780,9 +858,19 @@ pub fn restore_note_revision(conn: &Connection, revision_id: i64) -> Result<Note
     let _ = create_note_revision(conn, rev.note_id, "Auto-backup before restore", false);
 
     let now = now_unix_secs();
+    let has_checklist = i64::from(json_has_checklist(&rev.body_json));
+    let preview = note_preview(&rev.plain_text);
     conn.execute(
-        "UPDATE notes SET title = ?1, body_json = ?2, plain_text = ?3, updated_at = ?4 WHERE id = ?5",
-        params![rev.title, rev.body_json, rev.plain_text, now, rev.note_id],
+        "UPDATE notes SET title = ?1, body_json = ?2, plain_text = ?3, has_checklist = ?4, preview = ?5, updated_at = ?6 WHERE id = ?7",
+        params![
+            rev.title,
+            rev.body_json,
+            rev.plain_text,
+            has_checklist,
+            preview,
+            now,
+            rev.note_id
+        ],
     )?;
     let _ = create_note_revision(
         conn,
@@ -1019,40 +1107,57 @@ pub fn note_summaries(
                 .collect(),
         );
     }
-    let (predicate, param) = match filter {
-        NoteFilter::All | NoteFilter::Trash => ("1", None),
-        NoteFilter::Pinned => ("n.is_pinned = 1", None),
-        NoteFilter::Folder(id) => ("n.folder_id = ?2", Some(id)),
-        NoteFilter::Tag(id) => ("n.id IN (SELECT note_id FROM note_tags WHERE tag_id = ?2)", Some(id)),
-        NoteFilter::Checklists => (
-            "EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(n.body_json) THEN n.body_json END, '$.blocks')
-                     WHERE json_extract(value, '$.type') = 'checklist')", None),
+    let (join_sql, predicate, param) = match filter {
+        NoteFilter::All | NoteFilter::Trash => ("", "1", None),
+        NoteFilter::Pinned => ("", "n.is_pinned = 1", None),
+        NoteFilter::Folder(id) => ("", "n.folder_id = ?2", Some(id)),
+        NoteFilter::Tag(id) => (
+            "INNER JOIN note_tags nt ON nt.note_id = n.id AND nt.tag_id = ?2",
+            "1",
+            Some(id),
+        ),
+        NoteFilter::Checklists => ("", "n.has_checklist = 1", None),
     };
+    let unlocked_notes_set: Option<std::collections::HashSet<i64>> = if unlocked_notes.len() > 8 {
+        Some(unlocked_notes.iter().copied().collect())
+    } else {
+        None
+    };
+    let unlocked_folders_set: Option<std::collections::HashSet<i64>> =
+        if unlocked_folders.len() > 8 {
+            Some(unlocked_folders.iter().copied().collect())
+        } else {
+            None
+        };
     let order = if trash { "" } else { "n.is_pinned DESC," };
-    let mut stmt = conn.prepare(&format!(
-        "SELECT n.id, n.title, substr(n.plain_text, 1, 240), n.updated_at, n.is_pinned,
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT n.id, n.title, n.preview, n.updated_at, n.is_pinned,
                 n.is_locked, n.folder_id, coalesce(f.is_locked, 0), n.bg_color
-         FROM notes n LEFT JOIN folders f ON n.folder_id = f.id
+         FROM notes n
+         {join_sql}
+         LEFT JOIN folders f ON n.folder_id = f.id
          WHERE n.is_trashed = ?1 AND {predicate}
          ORDER BY {order} n.updated_at DESC, n.id DESC"
     ))?;
     let args = std::iter::once(i64::from(trash)).chain(param);
     let rows = stmt.query_map(rusqlite::params_from_iter(args), |r| {
-        let id = r.get(0)?;
-        let locked = (r.get::<_, bool>(5)? && !unlocked_notes.contains(&id))
-            || (r.get::<_, bool>(7)? && !unlocked_folders.contains(&r.get(6)?));
+        let id: i64 = r.get(0)?;
+        let note_unlocked = unlocked_notes_set
+            .as_ref()
+            .map_or_else(|| unlocked_notes.contains(&id), |s| s.contains(&id));
+        let folder_id: Option<i64> = r.get(6)?;
+        let folder_unlocked = match folder_id {
+            Some(fid) => unlocked_folders_set
+                .as_ref()
+                .map_or_else(|| unlocked_folders.contains(&fid), |s| s.contains(&fid)),
+            None => false,
+        };
+        let locked = (r.get::<_, bool>(5)? && !note_unlocked)
+            || (r.get::<_, bool>(7)? && !folder_unlocked);
         Ok(NoteSummary {
             id,
             title: if locked { String::new() } else { r.get(1)? },
-            preview: if locked {
-                String::new()
-            } else {
-                r.get::<_, String>(2)?
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .to_owned()
-            },
+            preview: if locked { String::new() } else { r.get(2)? },
             updated_at: r.get(3)?,
             is_pinned: r.get(4)?,
             is_locked_effective: locked,

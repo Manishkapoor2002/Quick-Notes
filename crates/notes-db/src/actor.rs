@@ -71,6 +71,10 @@ enum DbCommand {
         locked: bool,
         reply: Reply<()>,
     },
+    IsFolderLocked {
+        folder_id: i64,
+        reply: Reply<bool>,
+    },
     DeleteNotePermanently {
         note_id: i64,
         reply: Reply<()>,
@@ -425,6 +429,13 @@ fn run_actor_loop(
                 };
                 let _ = reply.send(res);
             }
+            DbCommand::IsFolderLocked { folder_id, reply } => {
+                let res = match conn.as_ref() {
+                    Some(c) => repo::is_folder_locked(c, folder_id),
+                    None => Err(DbError::ActorStopped),
+                };
+                let _ = reply.send(res);
+            }
             DbCommand::DeleteNotePermanently { note_id, reply } => {
                 let res = match conn.as_ref() {
                     Some(c) => repo::delete_note_permanently(c, note_id)
@@ -731,6 +742,9 @@ fn run_actor_loop(
                 let _ = reply.send(res);
             }
             DbCommand::Shutdown { reply } => {
+                if let Some(c) = conn.as_ref() {
+                    let _ = c.execute_batch("PRAGMA optimize;");
+                }
                 drop(conn.take());
                 let _ = reply.send(Ok(()));
                 break;
@@ -901,6 +915,10 @@ impl DbHandle {
             locked,
             reply,
         })
+    }
+
+    pub fn is_folder_locked(&self, folder_id: i64) -> Result<bool, DbError> {
+        self.call(|reply| DbCommand::IsFolderLocked { folder_id, reply })
     }
 
     pub fn delete_note_permanently(&self, note_id: i64) -> Result<(), DbError> {

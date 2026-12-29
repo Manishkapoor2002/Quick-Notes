@@ -67,10 +67,19 @@ fn register_bundled_symbolic_icons(display: &gdk::Display) {
 
     let icons_root = paths::data_dir().join("icons");
     let actions_dir = icons_root.join("hicolor/scalable/actions");
-    if std::fs::create_dir_all(&actions_dir).is_ok() {
+    let stamp_path = actions_dir.join(".stamp");
+    let stamp = concat!(env!("CARGO_PKG_VERSION"), "-7");
+    let already_installed = std::fs::read_to_string(&stamp_path)
+        .ok()
+        .is_some_and(|s| s == stamp)
+        && ICONS.iter().all(|(name, _)| actions_dir.join(name).exists());
+    if !already_installed && std::fs::create_dir_all(&actions_dir).is_ok() {
         for (name, svg) in ICONS {
             let _ = std::fs::write(actions_dir.join(name), svg);
         }
+        let _ = std::fs::write(&stamp_path, stamp);
+    }
+    if actions_dir.is_dir() {
         let theme = gtk4::IconTheme::for_display(display);
         theme.add_search_path(&icons_root);
     }
@@ -198,6 +207,7 @@ fn main() -> anyhow::Result<()> {
     let main_window: Rc<RefCell<Option<adw::ApplicationWindow>>> = Rc::new(RefCell::new(None));
     let desktop_initialized = Rc::new(RefCell::new(false));
     let _tray_guard: Rc<RefCell<Option<Box<dyn std::any::Any>>>> = Rc::new(RefCell::new(None));
+    let _hold_guard: Rc<RefCell<Option<gio::ApplicationHoldGuard>>> = Rc::new(RefCell::new(None));
 
     let startup_db = db_handle.clone();
     app.connect_startup(move |_| {
@@ -270,6 +280,7 @@ fn main() -> anyhow::Result<()> {
         let is_quitting = is_quitting.clone();
         let desktop_initialized = desktop_initialized.clone();
         let tray_guard = _tray_guard.clone();
+        let hold_guard = _hold_guard.clone();
         let main_window = main_window.clone();
 
         app.connect_command_line(move |app, cmdline| {
@@ -286,74 +297,80 @@ fn main() -> anyhow::Result<()> {
                 *desktop_initialized.borrow_mut() = true;
 
                 // Keep application alive even when Main Hub is hidden to tray
-                let _hold = app.hold();
-                Box::leak(Box::new(_hold));
+                *hold_guard.borrow_mut() = Some(app.hold());
 
                 sticky_mgr.reopen_saved_stickies(app, &db_handle, &bus);
 
-                // Pure-Rust ksni D-Bus system tray
-                let app_t = app.clone();
-                let db_t = db_handle.clone();
-                let bus_t = bus.clone();
-                let sticky_t = sticky_mgr.clone();
-                let ensure_t = ensure_hub.clone();
-                let quit_t = is_quitting.clone();
-                let mw_t = main_window.clone();
-                if let Some(handle) = spawn_tray(APP_ID, move |action| match action {
-                    TrayAction::NewStickyNote => {
-                        sticky_t.create_and_open_new(&app_t, &db_t, &bus_t);
-                    }
-                    TrayAction::OpenHub => {
-                        let win = ensure_t(&app_t);
-                        win.present();
-                    }
-                    TrayAction::BackupNow => {
-                        let db_b = db_t.clone();
-                        let policy = backup_ui::load_backup_policy(&db_b);
-                        let run_backup = move || {
-                            std::thread::spawn(move || {
-                                let _ = db_b.backup_interval_now(policy);
-                            });
-                        };
-                        if backup_ui::db_has_locked_items(&db_t) {
-                            notes_desktop::auth::verify_system_password_async(move |res| {
-                                if res.is_ok() {
-                                    run_backup();
-                                }
-                            });
-                        } else {
-                            run_backup();
+                // Defer D-Bus tray and GlobalShortcuts portal registration until after first frame.
+                let app_d = app.clone();
+                let db_d = db_handle.clone();
+                let bus_d = bus.clone();
+                let sticky_d = sticky_mgr.clone();
+                let ensure_d = ensure_hub.clone();
+                let quit_d = is_quitting.clone();
+                let mw_d = main_window.clone();
+                let tray_d = tray_guard.clone();
+                let hk_d = hotkey_status.clone();
+                gtk4::glib::idle_add_local_once(move || {
+                    // Pure-Rust ksni D-Bus system tray
+                    let app_t = app_d.clone();
+                    let db_t = db_d.clone();
+                    let bus_t = bus_d.clone();
+                    let sticky_t = sticky_d.clone();
+                    let ensure_t = ensure_d.clone();
+                    let quit_t = quit_d.clone();
+                    let mw_t = mw_d.clone();
+                    if let Some(handle) = spawn_tray(APP_ID, move |action| match action {
+                        TrayAction::NewStickyNote => {
+                            sticky_t.create_and_open_new(&app_t, &db_t, &bus_t);
                         }
-                    }
-                    TrayAction::Quit => {
-                        if !bus_t.flush_all() {
-                            return;
+                        TrayAction::OpenHub => {
+                            let win = ensure_t(&app_t);
+                            win.present();
                         }
-                        *quit_t.borrow_mut() = true;
-                        if let Some(win) = mw_t.borrow().as_ref() {
-                            win.close();
+                        TrayAction::BackupNow => {
+                            let db_b = db_t.clone();
+                            let policy = backup_ui::load_backup_policy(&db_b);
+                            let run_backup = move || {
+                                std::thread::spawn(move || {
+                                    let _ = db_b.backup_interval_now(policy);
+                                });
+                            };
+                            if backup_ui::db_has_locked_items(&db_t) {
+                                notes_desktop::auth::verify_system_password_async(move |res| {
+                                    if res.is_ok() {
+                                        run_backup();
+                                    }
+                                });
+                            } else {
+                                run_backup();
+                            }
                         }
-                        app_t.quit();
+                        TrayAction::Quit => {
+                            if !bus_t.flush_all() {
+                                return;
+                            }
+                            *quit_t.borrow_mut() = true;
+                            if let Some(win) = mw_t.borrow().as_ref() {
+                                win.close();
+                            }
+                            app_t.quit();
+                        }
+                    }) {
+                        *tray_d.borrow_mut() = Some(Box::new(handle));
                     }
-                }) {
-                    *tray_guard.borrow_mut() = Some(Box::new(handle));
-                }
 
-                // Wayland GlobalShortcuts portal (Super+Shift+N)
-                let app_s = app.clone();
-                let db_s = db_handle.clone();
-                let bus_s = bus.clone();
-                let sticky_s = sticky_mgr.clone();
-                let hk_s = hotkey_status.clone();
-                register_quick_add_shortcut(
-                    APP_ID,
-                    move || {
-                        sticky_s.create_and_open_new(&app_s, &db_s, &bus_s);
-                    },
-                    move |status| {
-                        *hk_s.borrow_mut() = status;
-                    },
-                );
+                    // Wayland GlobalShortcuts portal (Super+Shift+N)
+                    register_quick_add_shortcut(
+                        APP_ID,
+                        move || {
+                            sticky_d.create_and_open_new(&app_d, &db_d, &bus_d);
+                        },
+                        move |status| {
+                            *hk_d.borrow_mut() = status;
+                        },
+                    );
+                });
             }
 
             if quick_add {
